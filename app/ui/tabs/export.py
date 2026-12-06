@@ -35,8 +35,8 @@ def _export_chart_images(df_testes: pd.DataFrame) -> tuple[str | None, str | Non
         bar_path = t2.name
 
     try:
-        fig_pie.write_image(pie_path, engine="kaleido", scale=2)
-        fig_bar.write_image(bar_path, engine="kaleido", scale=2)
+        fig_pie.write_image(pie_path, scale=2)
+        fig_bar.write_image(bar_path, scale=2)
         return pie_path, bar_path
     except Exception:
         for path in (pie_path, bar_path):
