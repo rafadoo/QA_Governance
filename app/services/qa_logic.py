@@ -7,11 +7,17 @@ import hmac
 import os
 import re
 import unicodedata
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 import pandas as pd
 
-from app.config import USER_SESSION_KEYS
+from app.config import (
+    CRITERIA_TEMPLATES,
+    PRIORIDADE_OPCOES,
+    TEST_TEMPLATES,
+    TESTES_COLUMNS,
+    USER_SESSION_KEYS,
+)
 
 _SCRYPT_PREFIX = "scrypt"
 _SCRYPT_N = 16384
@@ -247,3 +253,232 @@ def sanitize_user_session(user_row: Mapping[str, Any]) -> dict[str, Any]:
     sanitized = {key: user_row.get(key) for key in USER_SESSION_KEYS}
     sanitized["pode_ver_todos"] = bool(sanitized.get("pode_ver_todos"))
     return sanitized
+
+
+def _last_non_blank(
+    df: pd.DataFrame | None,
+    column: str,
+    default: str = "",
+    allowed: Iterable[str] | None = None,
+) -> str:
+    """Retorna o último valor não vazio (e opcionalmente permitido) de uma coluna."""
+    if df is None or df.empty or column not in df.columns:
+        return default
+    allowed_set = set(allowed) if allowed is not None else None
+    for val in reversed(df[column].tolist()):
+        cleaned = clean_trimmed(val)
+        if not cleaned:
+            continue
+        if allowed_set is not None and cleaned not in allowed_set:
+            continue
+        return cleaned
+    return default
+
+
+def suggest_criterion_defaults(
+    df_crits: pd.DataFrame | None,
+    template_name: str = "Personalizado (em branco)",
+) -> dict[str, str]:
+    """Combina template de critério com valores recorrentes recentes do ciclo."""
+    base = dict(CRITERIA_TEMPLATES.get(template_name, CRITERIA_TEMPLATES["Personalizado (em branco)"]))
+    is_custom = template_name == "Personalizado (em branco)"
+
+    recent_func = _last_non_blank(df_crits, "Funcionalidade", "")
+    recent_tipo = _last_non_blank(df_crits, "Tipo", "Funcional")
+    recent_prio = _last_non_blank(df_crits, "Prioridade", "Media", allowed=PRIORIDADE_OPCOES)
+    recent_resp = _last_non_blank(df_crits, "Responsavel", "")
+
+    if is_custom or not base.get("Funcionalidade"):
+        base["Funcionalidade"] = recent_func
+    if is_custom or not base.get("Tipo"):
+        base["Tipo"] = recent_tipo
+    if is_custom or base.get("Prioridade") not in PRIORIDADE_OPCOES:
+        base["Prioridade"] = recent_prio
+    if is_custom or not base.get("Responsavel"):
+        base["Responsavel"] = recent_resp
+    return base
+
+
+def suggest_test_defaults(
+    df_testes: pd.DataFrame | None,
+    template_name: str = "Personalizado (em branco)",
+) -> dict[str, str]:
+    """Combina template de caso de teste com a funcionalidade recorrente do ciclo."""
+    base = dict(TEST_TEMPLATES.get(template_name, TEST_TEMPLATES["Personalizado (em branco)"]))
+    recent_func = _last_non_blank(df_testes, "Funcionalidade", "")
+    if template_name == "Personalizado (em branco)" or not base.get("Funcionalidade"):
+        base["Funcionalidade"] = recent_func
+    return base
+
+
+def _pick_field(row: Mapping[str, Any], *keys: str, default: str = "") -> str:
+    for key in keys:
+        if key in row:
+            return clean_text(row.get(key), default)
+    return default
+
+
+def build_cloned_test_rows(
+    source_rows: Sequence[Mapping[str, Any]],
+    dest_exec_id: int,
+    existing_dest_ids: Iterable[Any],
+    *,
+    reset_execution: bool = True,
+) -> list[dict[str, Any]]:
+    """Prepara payloads clonados de casos de teste com novos CT-XXX sequenciais."""
+    known_ids = [clean_trimmed(item) for item in existing_dest_ids if clean_trimmed(item)]
+    cloned: list[dict[str, Any]] = []
+
+    for row in source_rows:
+        new_id = compute_next_auto_id("CT", known_ids)
+        known_ids.append(new_id)
+
+        raw_status = clean_trimmed(
+            row.get("status") if "status" in row else row.get("Status"),
+            "Pendente",
+        )
+        raw_obs = _pick_field(row, "observacao", "Observacao", default="")
+        cloned.append(
+            {
+                "exec_id": dest_exec_id,
+                "test_id": new_id,
+                "funcionalidade": _pick_field(row, "funcionalidade", "Funcionalidade", default=""),
+                "titulo": _pick_field(row, "titulo", "Titulo", default=""),
+                "passos": _pick_field(row, "passos", "Passos", default=""),
+                "esperado": _pick_field(row, "esperado", "Esperado", default=""),
+                "status": "Pendente" if reset_execution else (raw_status or "Pendente"),
+                "observacao": "" if reset_execution else raw_obs,
+            }
+        )
+
+    return cloned
+
+
+def build_cloned_criteria_rows(
+    source_rows: Sequence[Mapping[str, Any]],
+    dest_exec_id: int,
+    *,
+    reset_execution: bool = True,
+) -> list[dict[str, Any]]:
+    """Prepara payloads clonados de critérios de aceite para um novo ciclo."""
+    cloned: list[dict[str, Any]] = []
+    for idx, row in enumerate(source_rows, start=1):
+        crit_id = clean_trimmed(
+            row.get("crit_id") if "crit_id" in row else row.get("ID"),
+            f"CA-{idx:03d}",
+        )
+        raw_status = clean_trimmed(
+            row.get("status") if "status" in row else row.get("Status"),
+            "Pendente",
+        )
+        cloned.append(
+            {
+                "exec_id": dest_exec_id,
+                "crit_id": crit_id,
+                "funcionalidade": _pick_field(row, "funcionalidade", "Funcionalidade", default=""),
+                "descricao": _pick_field(row, "descricao", "Descricao", default=""),
+                "tipo": _pick_field(row, "tipo", "Tipo", default=""),
+                "prioridade": clean_trimmed(
+                    row.get("prioridade") if "prioridade" in row else row.get("Prioridade"),
+                    "",
+                ),
+                "responsavel": _pick_field(row, "responsavel", "Responsavel", default=""),
+                "status": "Pendente" if reset_execution else (raw_status or "Pendente"),
+            }
+        )
+    return cloned
+
+
+def filter_tests_df(
+    df_testes: pd.DataFrame | None,
+    *,
+    modulo: str = "Todos",
+    status: str = "Todos",
+    search_text: str = "",
+) -> pd.DataFrame:
+    """Filtra casos de teste por módulo, status e busca textual sem alterar o DataFrame original."""
+    if df_testes is None:
+        return pd.DataFrame(columns=list(TESTES_COLUMNS))
+    if df_testes.empty:
+        return df_testes.copy()
+
+    filtered = df_testes.copy()
+
+    clean_mod = clean_trimmed(modulo)
+    if clean_mod and clean_mod != "Todos" and "Funcionalidade" in filtered.columns:
+        mask_mod = filtered["Funcionalidade"].apply(lambda v: clean_trimmed(v) == clean_mod)
+        filtered = filtered[mask_mod]
+
+    clean_status = clean_trimmed(status)
+    if clean_status and clean_status != "Todos" and "Status" in filtered.columns:
+        mask_status = filtered["Status"].apply(lambda v: clean_trimmed(v) == clean_status)
+        filtered = filtered[mask_status]
+
+    query = clean_trimmed(search_text).lower()
+    if query:
+        searchable_cols = [
+            col
+            for col in ("ID", "Funcionalidade", "Titulo", "Passos", "Esperado", "Observacao")
+            if col in filtered.columns
+        ]
+        if searchable_cols:
+            mask_text = filtered[searchable_cols].apply(
+                lambda row: any(query in clean_text(row[col], "").lower() for col in searchable_cols),
+                axis=1,
+            )
+            filtered = filtered[mask_text]
+
+    return filtered.reset_index(drop=True)
+
+
+def merge_filtered_test_edits(
+    df_all: pd.DataFrame | None,
+    df_edited_filtered: pd.DataFrame | None,
+    visible_ids: Iterable[Any] | None = None,
+) -> pd.DataFrame:
+    """Mescla edições de uma grade filtrada sobre o conjunto completo preservando linhas ocultas."""
+    columns = (
+        list(df_all.columns)
+        if df_all is not None and len(df_all.columns) > 0
+        else list(TESTES_COLUMNS)
+    )
+    if df_edited_filtered is None:
+        return df_all.copy() if df_all is not None else pd.DataFrame(columns=columns)
+
+    visible_set = {
+        clean_trimmed(item)
+        for item in (visible_ids if visible_ids is not None else [])
+        if clean_trimmed(item)
+    }
+
+    edited_by_id: dict[str, dict[str, Any]] = {}
+    for idx, (_, row) in enumerate(df_edited_filtered.iterrows(), start=1):
+        tid = clean_trimmed(row.get("ID"))
+        if not tid:
+            raise ValueError(f"Linha {idx}: o campo 'ID' não pode ficar vazio.")
+        if tid in edited_by_id:
+            raise ValueError(f"ID duplicado encontrado na tabela: '{tid}'.")
+        edited_by_id[tid] = {col: row.get(col, "") for col in columns}
+
+    if df_all is None or df_all.empty:
+        return pd.DataFrame(list(edited_by_id.values()), columns=columns)
+
+    hidden_ids = {
+        clean_trimmed(row.get("ID"))
+        for _, row in df_all.iterrows()
+        if clean_trimmed(row.get("ID")) and clean_trimmed(row.get("ID")) not in visible_set
+    }
+    collision = next((tid for tid in edited_by_id if tid in hidden_ids), None)
+    if collision is not None:
+        raise ValueError(f"ID duplicado encontrado na tabela (oculto pelo filtro): '{collision}'.")
+
+    merged_rows: list[dict[str, Any]] = []
+    for _, row in df_all.iterrows():
+        tid = clean_trimmed(row.get("ID"))
+        if tid not in visible_set:
+            merged_rows.append({col: row.get(col, "") for col in columns})
+        elif tid in edited_by_id:
+            merged_rows.append(edited_by_id.pop(tid))
+
+    merged_rows.extend(edited_by_id.values())
+    return pd.DataFrame(merged_rows, columns=columns)

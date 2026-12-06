@@ -6,13 +6,13 @@ Sistema web de Governança de QA construído com **Streamlit** e **Supabase** pa
 
 Centralizar o acompanhamento de qualidade de cada sprint/ciclo de execução em um único painel, cobrindo:
 
-- Gestão de ciclos de execução (sprints/releases) por usuário ou com visão global (`pode_ver_todos`), selecionados por identificador único.
-- Definição e acompanhamento de **Critérios de Aceite** (`CA-XXX`) com sincronização não destrutiva.
-- Planejamento e registro de **Execução de Casos de Teste** (`CT-XXX`) com proteção de vínculo com evidências.
-- Upload de **evidências visuais** (imagens) com nomes sanitizados no Supabase Storage.
+- Gestão de ciclos de execução (sprints/releases) por usuário ou com visão global (`pode_ver_todos`), selecionados por identificador único, com **clonagem de ciclos anteriores** (cópia de critérios e casos de teste com reset opcional de status/observações).
+- Definição e acompanhamento de **Critérios de Aceite** (`CA-XXX`) com criação rápida por **templates e autopreenchimento contextual**, **importação em lote** (CSV, JSON e `.xlsx`) com pré-visualização e resolução de duplicidades, e sincronização não destrutiva.
+- Planejamento e **Execução Ágil de Casos de Teste** (`CT-XXX`) com criação rápida por templates, clonagem no mesmo ciclo ou entre ciclos, importação em lote, filtros por módulo/status/texto, **Execução Rápida** (troca direta de status, observação e atalho para registrar bug em falhas) e proteção de vínculo com evidências.
+- Upload seguro de **evidências visuais** (PNG/JPEG) com validação pré-upload de integridade, assinatura binária/MIME real e limite de tamanho antes do envio ao Supabase Storage (diretamente na aba **Execução** ou na aba **Exportar**).
 - **Dashboard** com indicadores de execução por status/módulo e indicadores de defeitos.
 - **Gestão de Bugs** com controle de prioridade, ambiente, módulo, status de correção e vínculo de integração externa (Jira/Azure).
-- Exportação de **Relatório Executivo em PDF** com suporte UTF-8 completo, sumário, gráficos, critérios, casos de teste e evidências anexadas.
+- Exportação de **Relatório Executivo em PDF** com suporte UTF-8 completo, sumário, gráficos (`plotly<6` + `kaleido==0.2.1`), critérios, casos de teste e evidências anexadas.
 
 ## Stack Tecnológica
 
@@ -27,6 +27,8 @@ Dependências de runtime em [requirements.txt](requirements.txt) e de desenvolvi
 | `fpdf2` | `2.9.0` | Geração do relatório executivo em PDF (`QAReport`) |
 | `supabase` | `2.34.1` | Persistência no PostgreSQL (PostgREST) e upload no Supabase Storage |
 | `requests` | `2.34.2` | Download das imagens de evidência para incorporação no PDF |
+| `openpyxl` | `3.1.5` | Leitura de planilhas `.xlsx` na importação em lote de critérios e casos de teste |
+| `pillow` | `13.0.0` | Validação pré-upload de assinatura/integridade de imagens PNG e JPEG |
 | `pytest` / `pytest-mock` | `9.2.0` / `3.17.0` | Suíte de testes unitários e de interface (`AppTest`) |
 
 ## Estrutura do Repositório
@@ -38,8 +40,8 @@ Dependências de runtime em [requirements.txt](requirements.txt) e de desenvolvi
 │   ├── config.py                # Constantes de domínio, opções e esquemas de colunas
 │   ├── supabase_client.py       # Leitura segura de st.secrets e wrapper de erros de API
 │   ├── repositories/            # Acesso a dados Supabase (auth, cycles, criteria, tests, bugs, evidence)
-│   ├── services/                # Regras puras (qa_logic.py), gráficos (charts.py) e PDF (pdf_report.py)
-│   └── ui/                      # Login, barra lateral e abas (dashboard, criteria, execution, export, bugs)
+│   ├── services/                # Regras puras (qa_logic, importers, media_validation, charts, pdf_report)
+│   └── ui/                      # Login, sidebar, componentes compartilhados e abas (dashboard, criteria, execution, export, bugs)
 ├── assets/fonts/                # Fontes DejaVuSans TTF para suporte Unicode completo no PDF
 ├── tests/                       # Testes unitários, mocks de repositório e AppTest Streamlit
 ├── pyproject.toml               # Configuração do pytest

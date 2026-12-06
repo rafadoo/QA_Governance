@@ -7,7 +7,7 @@ from typing import Any
 import streamlit as st
 from supabase import Client
 
-from app.repositories.cycles_repo import create_cycle, list_cycles
+from app.repositories.cycles_repo import clone_cycle, create_cycle, list_cycles
 from app.supabase_client import RepositoryError
 
 
@@ -18,13 +18,18 @@ def render_sidebar(client: Client, user: dict[str, Any]) -> tuple[int | None, st
         if st.button("Sair"):
             st.session_state["user"] = None
             st.session_state.pop("pdf_final", None)
+            st.session_state.pop("available_cycles", None)
             st.rerun()
+
+        if flash_cycle := st.session_state.pop("flash_sidebar_cycle", None):
+            st.success(flash_cycle)
 
         with st.form("new_ciclo"):
             titulo_novo = st.text_input("Título do Novo Ciclo")
             if st.form_submit_button("Criar Ciclo", use_container_width=True):
                 try:
                     create_cycle(client, user.get("id"), titulo_novo)
+                    st.session_state["flash_sidebar_cycle"] = "Ciclo criado com sucesso!"
                     st.rerun()
                 except ValueError as exc:
                     st.warning(str(exc))
@@ -42,6 +47,7 @@ def render_sidebar(client: Client, user: dict[str, Any]) -> tuple[int | None, st
             return None, "Nenhum"
 
         if df_execs.empty:
+            st.session_state["available_cycles"] = []
             st.selectbox("Ciclo Ativo", ["Nenhum"])
             return None, "Nenhum"
 
@@ -49,6 +55,44 @@ def render_sidebar(client: Client, user: dict[str, Any]) -> tuple[int | None, st
             (int(row["id"]), str(row["titulo"]))
             for _, row in df_execs.iterrows()
         ]
+        st.session_state["available_cycles"] = cycle_options
+
+        with st.expander("🧬 Clonar Ciclo Anterior"):
+            with st.form("clone_ciclo"):
+                source_cycle = st.selectbox(
+                    "Ciclo de Origem",
+                    options=cycle_options,
+                    format_func=lambda item: f"{item[1]} (#{item[0]})"
+                    if sum(1 for _, t in cycle_options if t == item[1]) > 1
+                    else item[1],
+                )
+                clone_title = st.text_input(
+                    "Título do Ciclo Clonado",
+                    value=f"{source_cycle[1]} (Cópia)",
+                )
+                reset_exec = st.checkbox(
+                    "Resetar status para Pendente e limpar observações",
+                    value=True,
+                )
+                st.caption("Evidências do ciclo anterior não são copiadas.")
+                if st.form_submit_button("Clonar Ciclo", use_container_width=True):
+                    try:
+                        new_id, counts = clone_cycle(
+                            client=client,
+                            user_id=user.get("id"),
+                            source_exec_id=source_cycle[0],
+                            new_title=clone_title,
+                            reset_execution=reset_exec,
+                        )
+                        st.session_state["flash_sidebar_cycle"] = (
+                            f"Ciclo #{new_id} clonado ({counts['criterios']} critérios, "
+                            f"{counts['casos_teste']} casos)!"
+                        )
+                        st.rerun()
+                    except ValueError as exc:
+                        st.warning(str(exc))
+                    except RepositoryError as exc:
+                        st.error(str(exc))
         selected = st.selectbox(
             "Ciclo Ativo",
             options=cycle_options,

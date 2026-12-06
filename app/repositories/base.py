@@ -86,3 +86,31 @@ def sync_child_records(
         return keys_to_delete
 
     return execute_query(operation_label, _sync)
+
+
+def import_child_records_batch(
+    client: Client,
+    table: str,
+    exec_id: int,
+    key_field: str,
+    to_insert: list[dict[str, Any]],
+    to_update: list[dict[str, Any]],
+    operation_label: str,
+) -> dict[str, int]:
+    """Insere novos registros e atualiza existentes em lote sem exclusões."""
+
+    def _apply() -> dict[str, int]:
+        for row in to_update:
+            update_payload = {k: v for k, v in row.items() if k not in {"exec_id", key_field}}
+            (
+                client.table(table)
+                .update(update_payload)
+                .eq("exec_id", exec_id)
+                .eq(key_field, row[key_field])
+                .execute()
+            )
+        if to_insert:
+            client.table(table).insert(to_insert).execute()
+        return {"inserted": len(to_insert), "updated": len(to_update)}
+
+    return execute_query(operation_label, _apply)

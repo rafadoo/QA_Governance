@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+import io
+import json
+
 import pandas as pd
+from PIL import Image
 import pytest
 
 from app.config import CORES_GRAF, STATUS_OPCOES
+from app.services.importers import parse_import_file
+from app.services.media_validation import validate_evidence_image
 from app.services.qa_logic import (
+    build_cloned_criteria_rows,
+    build_cloned_test_rows,
     compute_integration_status,
     compute_next_auto_id,
     diff_records_by_key,
+    filter_tests_df,
     hash_password,
     is_blank,
+    merge_filtered_test_edits,
     sanitize_criteria_rows,
     sanitize_filename,
     sanitize_test_rows,
     sanitize_user_session,
+    suggest_criterion_defaults,
+    suggest_test_defaults,
     validate_non_empty,
     verify_password,
 )
@@ -152,3 +164,201 @@ def test_password_hashing_and_session_sanitization() -> None:
         "email": "ana@corp.com",
         "pode_ver_todos": True,
     }
+
+
+def _make_image_bytes(fmt: str = "PNG") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (12, 12), color=(44, 62, 80)).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def test_media_validation_accepts_valid_png_and_jpeg() -> None:
+    png_bytes = _make_image_bytes("PNG")
+    jpeg_bytes = _make_image_bytes("JPEG")
+
+    assert validate_evidence_image("tela.png", png_bytes, "image/png") == "image/png"
+    assert validate_evidence_image("foto.jpg", jpeg_bytes, "image/jpg") == "image/jpeg"
+    assert validate_evidence_image("foto.jpeg", jpeg_bytes, None) == "image/jpeg"
+
+
+def test_media_validation_rejects_fake_corrupted_oversized_or_mismatched_files() -> None:
+    png_bytes = _make_image_bytes("PNG")
+
+    with pytest.raises(ValueError, match="vazio"):
+        validate_evidence_image("vazio.png", b"", "image/png")
+
+    with pytest.raises(ValueError, match="limite"):
+        validate_evidence_image("grande.png", png_bytes, "image/png", max_bytes=10)
+
+    with pytest.raises(ValueError, match="Extensão"):
+        validate_evidence_image("script.svg", png_bytes, "image/svg+xml")
+
+    with pytest.raises(ValueError, match="MIME type"):
+        validate_evidence_image("tela.png", png_bytes, "application/pdf")
+
+    with pytest.raises(ValueError, match="inválido"):
+        validate_evidence_image("falso.png", b"<html>not an image</html>", "image/png")
+
+    with pytest.raises(ValueError, match="corrompido"):
+        validate_evidence_image("quebrado.png", b"\x89PNG\r\n\x1a\ncorrupted", "image/png")
+
+    with pytest.raises(ValueError, match="diverge"):
+        validate_evidence_image("tela.png", png_bytes, "image/jpeg")
+
+    with pytest.raises(ValueError, match="Extensão"):
+        validate_evidence_image("tela.jpg", png_bytes, "image/png")
+
+
+def test_suggest_defaults_and_templates_handle_empty_nan_and_history() -> None:
+    empty_defaults = suggest_criterion_defaults(pd.DataFrame())
+    assert empty_defaults["Prioridade"] == "Media"
+    assert empty_defaults["Tipo"] == "Funcional"
+
+    hist_crits = pd.DataFrame(
+        [
+            {"Funcionalidade": "Auth", "Tipo": "Segurança", "Prioridade": "Alta", "Responsavel": "Ana"},
+            {"Funcionalidade": float("nan"), "Tipo": None, "Prioridade": "Invalida", "Responsavel": "   "},
+        ]
+    )
+    custom_crit = suggest_criterion_defaults(hist_crits)
+    assert custom_crit["Funcionalidade"] == "Auth"
+    assert custom_crit["Tipo"] == "Segurança"
+    assert custom_crit["Prioridade"] == "Alta"
+    assert custom_crit["Responsavel"] == "Ana"
+
+    tpl_crit = suggest_criterion_defaults(hist_crits, "Fluxo de Autenticação / Permissão")
+    assert "autenticados" in tpl_crit["Descricao"]
+    assert tpl_crit["Prioridade"] == "Alta"
+
+    hist_tests = pd.DataFrame([{"Funcionalidade": "Pagamentos"}, {"Funcionalidade": float("nan")}])
+    custom_test = suggest_test_defaults(hist_tests)
+    assert custom_test["Funcionalidade"] == "Pagamentos"
+
+    tpl_test = suggest_test_defaults(hist_tests, "Login / Acesso com Sucesso")
+    assert tpl_test["Funcionalidade"] == "Autenticação"
+    assert "Validar login" in tpl_test["Titulo"]
+
+
+def test_build_cloned_rows_sequential_ids_and_reset_policy() -> None:
+    source_tests = [
+        {
+            "test_id": "CT-001",
+            "funcionalidade": "Login",
+            "titulo": "Acesso válido",
+            "passos": "1. Logar",
+            "esperado": "Painel",
+            "status": "Falha",
+            "observacao": "Erro 500",
+        },
+        {
+            "test_id": "CT-002",
+            "funcionalidade": "Logout",
+            "titulo": "Sair",
+            "passos": "1. Sair",
+            "esperado": "Tela login",
+            "status": "OK",
+            "observacao": "Passou",
+        },
+    ]
+
+    cloned_reset = build_cloned_test_rows(source_tests, dest_exec_id=9, existing_dest_ids=["CT-004"], reset_execution=True)
+    assert [r["test_id"] for r in cloned_reset] == ["CT-005", "CT-006"]
+    assert all(r["exec_id"] == 9 and r["status"] == "Pendente" and r["observacao"] == "" for r in cloned_reset)
+
+    cloned_keep = build_cloned_test_rows(source_tests, dest_exec_id=9, existing_dest_ids=[], reset_execution=False)
+    assert [r["test_id"] for r in cloned_keep] == ["CT-001", "CT-002"]
+    assert cloned_keep[0]["status"] == "Falha"
+    assert cloned_keep[0]["observacao"] == "Erro 500"
+
+    cloned_crits = build_cloned_criteria_rows(
+        [{"crit_id": "CA-001", "funcionalidade": "Auth", "descricao": "Desc", "tipo": "Func", "prioridade": "Alta", "responsavel": "QA", "status": "OK"}],
+        dest_exec_id=9,
+        reset_execution=True,
+    )
+    assert cloned_crits[0]["status"] == "Pendente"
+    assert cloned_crits[0]["exec_id"] == 9
+
+
+def test_parse_import_file_csv_json_xlsx_and_duplicate_strategies() -> None:
+    csv_bytes = "ID;Modulo;Descrição;Prioridade;Status\nCA-001;Auth;Já existe;Alta;OK\n;Pagamentos;Novo critério;Media;Pendente\n".encode("utf-8")
+
+    res_skip = parse_import_file("lote.csv", csv_bytes, kind="criteria", exec_id=3, existing_ids=["CA-001"], duplicate_strategy="skip")
+    assert not res_skip.errors
+    assert res_skip.summary == {"to_insert": 1, "to_update": 0, "skipped": 1, "renamed": 0}
+    assert res_skip.to_insert[0]["crit_id"] == "CA-002"
+
+    res_overwrite = parse_import_file("lote.csv", csv_bytes, kind="criteria", exec_id=3, existing_ids=["CA-001"], duplicate_strategy="overwrite")
+    assert res_overwrite.summary["to_update"] == 1
+    assert res_overwrite.to_update[0]["crit_id"] == "CA-001"
+
+    res_rename = parse_import_file("lote.csv", csv_bytes, kind="criteria", exec_id=3, existing_ids=["CA-001"], duplicate_strategy="rename")
+    assert res_rename.summary == {"to_insert": 2, "to_update": 0, "skipped": 0, "renamed": 1}
+    assert {r["crit_id"] for r in res_rename.to_insert} == {"CA-002", "CA-003"}
+
+    # JSON de casos de teste
+    json_bytes = json.dumps(
+        {"items": [{"titulo": "Fluxo checkout", "passos": "1. Pagar", "esperado": "Aprovado"}]}
+    ).encode("utf-8")
+    res_json = parse_import_file("casos.json", json_bytes, kind="tests", exec_id=4, existing_ids=["CT-009"])
+    assert not res_json.errors
+    assert res_json.to_insert[0]["test_id"] == "CT-010"
+    assert res_json.to_insert[0]["status"] == "Pendente"
+
+    # XLSX de casos de teste
+    xlsx_buf = io.BytesIO()
+    pd.DataFrame([{"Titulo": "Via Excel", "Funcionalidade": "Relatórios"}]).to_excel(xlsx_buf, index=False)
+    res_xlsx = parse_import_file("casos.xlsx", xlsx_buf.getvalue(), kind="tests", exec_id=4)
+    assert not res_xlsx.errors
+    assert res_xlsx.to_insert[0]["test_id"] == "CT-001"
+    assert res_xlsx.to_insert[0]["titulo"] == "Via Excel"
+
+    # Valida erros de formato, colunas ausentes e linhas inválidas
+    bad_csv = "Titulo;Status\n;OK\nCaso 2;StatusInvalido\n".encode("utf-8")
+    res_bad = parse_import_file("ruins.csv", bad_csv, kind="tests", exec_id=4)
+    assert len(res_bad.errors) == 2
+
+    res_ext = parse_import_file("lote.txt", b"abc", kind="tests", exec_id=4)
+    assert "Formato não suportado" in res_ext.errors[0]
+
+
+def test_filter_tests_df_and_merge_filtered_test_edits() -> None:
+    df_all = pd.DataFrame(
+        [
+            {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login OK", "Passos": "1", "Esperado": "Painel", "Status": "OK", "Observacao": ""},
+            {"ID": "CT-002", "Funcionalidade": "Pagamentos", "Titulo": "Checkout", "Passos": "1", "Esperado": "Pago", "Status": "Falha", "Observacao": "Erro 500"},
+            {"ID": "CT-003", "Funcionalidade": "Auth", "Titulo": "Logout", "Passos": "1", "Esperado": "Login", "Status": "Pendente", "Observacao": float("nan")},
+        ]
+    )
+
+    f_mod = filter_tests_df(df_all, modulo="Auth")
+    assert f_mod["ID"].tolist() == ["CT-001", "CT-003"]
+
+    f_status = filter_tests_df(df_all, status="Falha")
+    assert f_status["ID"].tolist() == ["CT-002"]
+
+    f_text = filter_tests_df(df_all, search_text="erro 500")
+    assert f_text["ID"].tolist() == ["CT-002"]
+
+    # Edita somente o conjunto filtrado (CT-001 e CT-003) sem apagar CT-002 oculto
+    edited_subset = f_mod.copy()
+    edited_subset.loc[edited_subset["ID"] == "CT-003", "Status"] = "OK"
+    edited_subset = pd.concat(
+        [
+            edited_subset,
+            pd.DataFrame(
+                [{"ID": "CT-004", "Funcionalidade": "Auth", "Titulo": "Novo", "Passos": "", "Esperado": "", "Status": "Pendente", "Observacao": ""}]
+            ),
+        ],
+        ignore_index=True,
+    )
+
+    merged = merge_filtered_test_edits(df_all, edited_subset, visible_ids=["CT-001", "CT-003"])
+    assert merged["ID"].tolist() == ["CT-001", "CT-002", "CT-003", "CT-004"]
+    assert merged.loc[merged["ID"] == "CT-002", "Status"].iloc[0] == "Falha"
+    assert merged.loc[merged["ID"] == "CT-003", "Status"].iloc[0] == "OK"
+
+    # Colisão com ID oculto pelo filtro deve falhar explicitamente
+    colliding = edited_subset.copy()
+    colliding.loc[colliding["ID"] == "CT-004", "ID"] = "CT-002"
+    with pytest.raises(ValueError, match="oculto pelo filtro"):
+        merge_filtered_test_edits(df_all, colliding, visible_ids=["CT-001", "CT-003"])

@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import io
 from unittest.mock import MagicMock
 
 import pandas as pd
+from PIL import Image
 import pytest
 
 from app.repositories.auth_repo import authenticate_user
 from app.repositories.bugs_repo import create_bug, fetch_bugs, update_bugs
-from app.repositories.criteria_repo import save_criteria
-from app.repositories.cycles_repo import create_cycle, list_cycles
+from app.repositories.criteria_repo import create_criterion, import_criteria_batch, save_criteria
+from app.repositories.cycles_repo import clone_cycle, create_cycle, list_cycles
 from app.repositories.evidence_repo import upload_and_link_evidence
-from app.repositories.tests_repo import save_tests
+from app.repositories.tests_repo import (
+    clone_tests,
+    create_test,
+    import_tests_batch,
+    save_tests,
+    update_test_execution,
+)
 from app.services.qa_logic import hash_password
 from app.supabase_client import (
     RepositoryError,
@@ -143,7 +151,14 @@ def test_bugs_repo_nan_integration_and_functionality_update(make_fake_supabase, 
     assert updates[1]["status_integracao"] == "Integrado"
 
 
+def _make_png_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (12, 12), color=(75, 76, 106)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def test_upload_and_link_evidence_sanitizes_and_handles_errors() -> None:
+    png_bytes = _make_png_bytes()
     bucket = MagicMock()
     bucket.get_public_url.return_value = "https://cdn.example.com/1/CT-001_foto_1.png"
     ev_builder = FakeQueryBuilder()
@@ -156,19 +171,173 @@ def test_upload_and_link_evidence_sanitizes_and_handles_errors() -> None:
         exec_id=1,
         test_id="CT-001",
         filename="foto 1 (ç).PNG",
-        content=b"pngbytes",
+        content=png_bytes,
         content_type="image/png",
     )
     assert url.endswith(".png")
     bucket.upload.assert_called_once_with(
         "1/CT-001_foto_1_c.png",
-        b"pngbytes",
+        png_bytes,
         {"upsert": "true", "content-type": "image/png"},
     )
 
+    bucket.upload.reset_mock()
     with pytest.raises(ValueError):
-        upload_and_link_evidence(client, 1, "", "a.png", b"data")
+        upload_and_link_evidence(client, 1, "", "a.png", png_bytes)
+
+    # Arquivo falso/corrompido deve falhar antes de chamar o Storage
+    with pytest.raises(ValueError, match="inválido"):
+        upload_and_link_evidence(client, 1, "CT-001", "falso.png", b"not-a-png", "image/png")
+    bucket.upload.assert_not_called()
 
     bucket.upload.side_effect = RuntimeError("storage unavailable")
     with pytest.raises(RepositoryError, match="evidência"):
-        upload_and_link_evidence(client, 1, "CT-001", "a.png", b"data")
+        upload_and_link_evidence(client, 1, "CT-001", "a.png", png_bytes)
+
+
+def test_create_criterion_and_test_with_template_payload(make_fake_supabase) -> None:
+    crit_builder = FakeQueryBuilder(data=[{"crit_id": "CA-003"}])
+    test_builder = FakeQueryBuilder(data=[{"test_id": "CT-007"}])
+    client = make_fake_supabase({"criterios": crit_builder, "casos_teste": test_builder})
+
+    with pytest.raises(ValueError, match="Descrição"):
+        create_criterion(client, 1, descricao="   ", require_description=True)
+
+    new_ca = create_criterion(
+        client,
+        1,
+        funcionalidade="Auth",
+        descricao="Validar token",
+        tipo="Segurança",
+        prioridade="Alta",
+        responsavel="QA",
+        require_description=True,
+    )
+    assert new_ca == "CA-004"
+    assert any(
+        action == "insert" and payload["crit_id"] == "CA-004" and payload["descricao"] == "Validar token"
+        for action, payload in crit_builder.calls
+    )
+
+    with pytest.raises(ValueError, match="Título"):
+        create_test(client, 1, titulo="", require_title=True)
+
+    new_ct = create_test(
+        client,
+        1,
+        funcionalidade="Auth",
+        titulo="Login válido",
+        passos="1. Entrar",
+        esperado="Sucesso",
+        require_title=True,
+    )
+    assert new_ct == "CT-008"
+    assert any(
+        action == "insert" and payload["test_id"] == "CT-008" and payload["titulo"] == "Login válido"
+        for action, payload in test_builder.calls
+    )
+
+
+def test_clone_tests_and_clone_cycle_with_compensation(make_fake_supabase) -> None:
+    source_tests_builder = FakeQueryBuilder(
+        data=[
+            {
+                "test_id": "CT-001",
+                "funcionalidade": "Login",
+                "titulo": "Acesso",
+                "passos": "1. Entrar",
+                "esperado": "OK",
+                "status": "Falha",
+                "observacao": "Bug",
+            }
+        ]
+    )
+    client_tests = make_fake_supabase({"casos_teste": source_tests_builder})
+    with pytest.raises(ValueError, match="ao menos um"):
+        clone_tests(client_tests, 1, [])
+
+    created_ids = clone_tests(client_tests, source_exec_id=1, test_ids=["CT-001"], dest_exec_id=2, reset_execution=True)
+    assert created_ids == ["CT-002"]
+    inserted_batch = next(payload for action, payload in source_tests_builder.calls if action == "insert")
+    assert inserted_batch[0]["exec_id"] == 2
+    assert inserted_batch[0]["status"] == "Pendente"
+    assert inserted_batch[0]["observacao"] == ""
+
+    # Clone de ciclo completo sem copiar evidências
+    exec_builder = FakeQueryBuilder(data=[{"id": 99, "titulo": "Sprint Clonada"}])
+    crit_builder = FakeQueryBuilder(
+        data=[{"crit_id": "CA-001", "funcionalidade": "Auth", "descricao": "Desc", "tipo": "Func", "prioridade": "Alta", "responsavel": "QA", "status": "OK"}]
+    )
+    test_builder = FakeQueryBuilder(
+        data=[{"test_id": "CT-001", "funcionalidade": "Auth", "titulo": "Login", "passos": "", "esperado": "", "status": "OK", "observacao": "Ok"}]
+    )
+    ev_builder = FakeQueryBuilder()
+    cycle_client = make_fake_supabase(
+        {"execucoes": exec_builder, "criterios": crit_builder, "casos_teste": test_builder, "evidencias": ev_builder}
+    )
+    new_exec_id, counts = clone_cycle(cycle_client, user_id=7, source_exec_id=1, new_title="Sprint Clonada", reset_execution=True)
+    assert new_exec_id == 99
+    assert counts == {"criterios": 1, "casos_teste": 1}
+    assert ev_builder.calls == []
+
+    # Compensação caso a cópia de filhos falhe
+    class FailingTestInsertBuilder(FakeQueryBuilder):
+        def execute(self):
+            if any(action == "insert" for action, _ in self.calls):
+                raise RuntimeError("Insert tests failed")
+            return super().execute()
+
+    exec_comp_builder = FakeQueryBuilder(data=[{"id": 100}])
+    crit_comp_builder = FakeQueryBuilder(data=[])
+    fail_test_builder = FailingTestInsertBuilder(
+        data=[{"test_id": "CT-001", "funcionalidade": "Auth", "titulo": "Login", "passos": "", "esperado": "", "status": "OK", "observacao": ""}]
+    )
+    comp_client = make_fake_supabase(
+        {"execucoes": exec_comp_builder, "criterios": crit_comp_builder, "casos_teste": fail_test_builder}
+    )
+    with pytest.raises(RepositoryError, match="clonar o ciclo"):
+        clone_cycle(comp_client, user_id=7, source_exec_id=1, new_title="Sprint Falha")
+    assert any(action == "delete" for action, _ in exec_comp_builder.calls)
+
+
+def test_import_batches_insert_and_update_without_delete(make_fake_supabase) -> None:
+    crit_builder = FakeQueryBuilder()
+    test_builder = FakeQueryBuilder()
+    client = make_fake_supabase({"criterios": crit_builder, "casos_teste": test_builder})
+
+    crit_counts = import_criteria_batch(
+        client,
+        exec_id=1,
+        to_insert=[{"exec_id": 1, "crit_id": "CA-002", "descricao": "Nova"}],
+        to_update=[{"exec_id": 1, "crit_id": "CA-001", "descricao": "Atualizada"}],
+    )
+    assert crit_counts == {"inserted": 1, "updated": 1}
+    assert all(action != "delete" for action, _ in crit_builder.calls)
+    assert any(action == "update" and payload["descricao"] == "Atualizada" for action, payload in crit_builder.calls)
+    assert any(action == "insert" and payload[0]["crit_id"] == "CA-002" for action, payload in crit_builder.calls)
+
+    test_counts = import_tests_batch(
+        client,
+        exec_id=1,
+        to_insert=[{"exec_id": 1, "test_id": "CT-003", "titulo": "Novo"}],
+        to_update=[],
+    )
+    assert test_counts == {"inserted": 1, "updated": 0}
+    assert all(action != "delete" for action, _ in test_builder.calls)
+
+
+def test_update_test_execution_updates_single_row_without_deletes(make_fake_supabase) -> None:
+    test_builder = FakeQueryBuilder()
+    client = make_fake_supabase({"casos_teste": test_builder})
+
+    with pytest.raises(ValueError, match="ID do Teste"):
+        update_test_execution(client, exec_id=1, test_id="  ", status="OK")
+
+    with pytest.raises(ValueError, match="Status inválido"):
+        update_test_execution(client, exec_id=1, test_id="CT-001", status="Invalido")
+
+    update_test_execution(client, exec_id=5, test_id="CT-002", status="Falha", observacao="Erro HTTP 500")
+    assert all(action != "delete" for action, _ in test_builder.calls)
+    assert ("update", {"status": "Falha", "observacao": "Erro HTTP 500"}) in test_builder.calls
+    assert ("eq", ("exec_id", 5)) in test_builder.calls
+    assert ("eq", ("test_id", "CT-002")) in test_builder.calls

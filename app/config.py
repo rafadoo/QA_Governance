@@ -73,3 +73,69 @@ BUGS_COLUMNS = [
 
 USER_SESSION_KEYS = ("id", "nome", "email", "pode_ver_todos")
 EVIDENCE_ALLOWED_TYPES = ("png", "jpg", "jpeg")
+EVIDENCE_ALLOWED_MIME_TYPES = ("image/png", "image/jpeg")
+EVIDENCE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+
+CRITERIA_TEMPLATES: dict[str, dict[str, str]] = {
+    "Personalizado (em branco)": {
+        "Funcionalidade": "",
+        "Descricao": "",
+        "Tipo": "Funcional",
+        "Prioridade": "Media",
+        "Responsavel": "",
+    },
+    "Fluxo de Autenticação / Permissão": {
+        "Funcionalidade": "Autenticação",
+        "Descricao": "Garantir que apenas usuários autenticados com perfil autorizado acessem o recurso e recebam feedback claro em caso de credenciais inválidas.",
+        "Tipo": "Segurança",
+        "Prioridade": "Alta",
+        "Responsavel": "QA",
+    },
+    "Validação de Formulário e Persistência": {
+        "Funcionalidade": "Cadastro",
+        "Descricao": "Validar obrigatoriedade de campos, mensagens de erro amigáveis e persistência íntegra após confirmação.",
+        "Tipo": "Funcional",
+        "Prioridade": "Alta",
+        "Responsavel": "QA",
+    },
+    "Integração Externa / API": {
+        "Funcionalidade": "Integrações",
+        "Descricao": "Assegurar tratamento resiliente de timeouts, códigos HTTP de erro e consistência do payload enviado/recebido.",
+        "Tipo": "Integração",
+        "Prioridade": "Critica",
+        "Responsavel": "QA",
+    },
+}
+
+TEST_TEMPLATES: dict[str, dict[str, str]] = {
+    "Personalizado (em branco)": {
+        "Funcionalidade": "",
+        "Titulo": "",
+        "Passos": "",
+        "Esperado": "",
+    },
+    "Login / Acesso com Sucesso": {
+        "Funcionalidade": "Autenticação",
+        "Titulo": "Validar login com credenciais válidas",
+        "Passos": "1. Acessar a tela de login\n2. Informar e-mail e senha válidos\n3. Clicar em Acessar",
+        "Esperado": "Usuário autenticado e redirecionado para o painel principal sem erros.",
+    },
+    "Validação de Campo Obrigatório": {
+        "Funcionalidade": "Cadastro",
+        "Titulo": "Bloquear envio com campos obrigatórios vazios",
+        "Passos": "1. Abrir formulário de cadastro\n2. Deixar campo obrigatório em branco\n3. Acionar salvar",
+        "Esperado": "Sistema exibe aviso de validação claro e não persiste registro inválido.",
+    },
+    "Fluxo CRUD / Edição e Persistência": {
+        "Funcionalidade": "Gestão",
+        "Titulo": "Criar, editar e confirmar persistência após recarga",
+        "Passos": "1. Criar novo registro com dados válidos\n2. Editar um atributo\n3. Salvar e recarregar a página",
+        "Esperado": "Alterações permanecem persistidas corretamente após o recarregamento.",
+    },
+    "Regressão de Exportação / Relatório": {
+        "Funcionalidade": "Relatórios",
+        "Titulo": "Gerar e baixar relatório completo sem falhas",
+        "Passos": "1. Selecionar ciclo com dados cadastrados\n2. Acionar geração do relatório\n3. Realizar download do arquivo",
+        "Esperado": "Arquivo gerado com sucesso contendo sumário, itens e evidências vinculadas.",
+    },
+}

@@ -5,3 +5,5 @@ kaleido==0.2.1
 fpdf2
 supabase
 requests
+openpyxl
+pillow

@@ -8,12 +8,12 @@ import pandas as pd
 import streamlit as st
 from supabase import Client
 
-from app.config import EVIDENCE_ALLOWED_TYPES
-from app.repositories.evidence_repo import fetch_evidences, upload_and_link_evidence
+from app.repositories.evidence_repo import fetch_evidences
 from app.services.charts import ChartExportError, export_execution_charts_png
 from app.services.pdf_report import gerar_pdf_completo
 from app.services.qa_logic import clean_trimmed
 from app.supabase_client import RepositoryError
+from app.ui.components.evidence_uploader import render_evidence_uploader
 
 logger = logging.getLogger(__name__)
 
@@ -33,29 +33,12 @@ def render_export_tab(
         if not df_testes.empty
         else []
     )
-    if not test_ids:
-        st.info("Cadastre ao menos um caso de teste na aba 'Execução' para vincular evidências.")
-    else:
-        target = st.selectbox("ID do Teste", test_ids)
-        img = st.file_uploader("Upload de Evidência", type=list(EVIDENCE_ALLOWED_TYPES))
-        if st.button("Vincular ao Caso de Teste"):
-            if img is None:
-                st.warning("Selecione uma imagem antes de vincular.")
-            else:
-                try:
-                    upload_and_link_evidence(
-                        client=client,
-                        exec_id=exec_id,
-                        test_id=target,
-                        filename=img.name,
-                        content=img.getvalue(),
-                        content_type=getattr(img, "type", None),
-                    )
-                    st.success("Evidência salva no Storage!")
-                except ValueError as exc:
-                    st.warning(str(exc))
-                except RepositoryError as exc:
-                    st.error(str(exc))
+    render_evidence_uploader(
+        client=client,
+        exec_id=exec_id,
+        test_ids=test_ids,
+        key_prefix="export_ev",
+    )
 
     if st.button("Gerar Relatório PDF", use_container_width=True):
         pie_img: bytes | None = None

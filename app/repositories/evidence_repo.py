@@ -7,6 +7,7 @@ from typing import Any
 
 from supabase import Client
 
+from app.services.media_validation import validate_evidence_image
 from app.services.qa_logic import sanitize_filename, validate_non_empty
 from app.supabase_client import execute_query
 
@@ -35,16 +36,17 @@ def upload_and_link_evidence(
     content: bytes,
     content_type: str | None = None,
 ) -> str:
-    """Envia imagem sanitizada ao bucket 'evidencias' e grava vínculo na tabela evidencias."""
+    """Valida imagem/MIME, envia ao bucket 'evidencias' e grava vínculo na tabela evidencias."""
     clean_test_id = validate_non_empty(test_id, "ID do Teste")
-    if not content:
-        raise ValueError("O arquivo de evidência está vazio.")
+    canonical_mime = validate_evidence_image(
+        filename=filename,
+        content=content,
+        content_type=content_type,
+    )
 
     safe_name = sanitize_filename(filename)
     file_path = f"{exec_id}/{clean_test_id}_{safe_name}"
-    file_options: dict[str, str] = {"upsert": "true"}
-    if content_type:
-        file_options["content-type"] = content_type
+    file_options: dict[str, str] = {"upsert": "true", "content-type": canonical_mime}
 
     def _upload_and_insert() -> str:
         storage_bucket = client.storage.from_("evidencias")

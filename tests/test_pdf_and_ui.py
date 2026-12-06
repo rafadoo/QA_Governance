@@ -242,3 +242,239 @@ def test_export_tab_non_empty_tests_and_graceful_degradation(monkeypatch, sample
     assert pdf_degraded.startswith(b"%PDF-")
 
 
+def test_quick_creation_ui_for_criteria_and_execution(sample_criterios_df, sample_testes_df) -> None:
+    def _run_criteria():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.criteria import render_criteria_tab
+
+        resp = MagicMock()
+        resp.data = [{"crit_id": "CA-001"}]
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.execute.return_value = resp
+        client.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[])
+
+        df_c = pd.DataFrame(
+            [{"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Desc", "Tipo": "Funcional", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"}]
+        )
+        render_criteria_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_crits=df_c)
+
+    at_c = AppTest.from_function(_run_criteria)
+    at_c.run()
+    assert not at_c.exception
+    at_c.text_area[0].set_value("Validar sessão expirada")
+    submit_c = next(btn for btn in at_c.button if "Criar Critério Rápido" in btn.label)
+    submit_c.click().run()
+    assert not at_c.exception
+    assert any("CA-002" in msg.value for msg in at_c.success)
+
+    def _run_execution():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.execution import render_execution_tab
+
+        resp = MagicMock()
+        resp.data = [{"test_id": "CT-001"}]
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.execute.return_value = resp
+        client.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[])
+
+        df_t = pd.DataFrame(
+            [{"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Passos": "1", "Esperado": "OK", "Status": "OK", "Observacao": ""}]
+        )
+        render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t)
+
+    at_t = AppTest.from_function(_run_execution)
+    at_t.run()
+    assert not at_t.exception
+    titulo_input = next(ti for ti in at_t.text_input if "Título do Caso" in ti.label)
+    titulo_input.set_value("Validar logout")
+    submit_t = next(btn for btn in at_t.button if "Criar Caso Rápido" in btn.label)
+    submit_t.click().run()
+    assert not at_t.exception
+    assert any("CT-002" in msg.value for msg in at_t.success)
+
+
+def test_sidebar_clone_cycle_and_execution_clone_tests_ui() -> None:
+    def _run_sidebar():
+        from unittest.mock import MagicMock
+        from app.ui.sidebar import render_sidebar
+
+        exec_list_resp = MagicMock(data=[{"id": 1, "titulo": "Sprint 1", "user_id": 7, "data": "2026-12-01"}])
+        exec_insert_resp = MagicMock(data=[{"id": 2, "titulo": "Sprint 1 (Cópia)"}])
+        empty_resp = MagicMock(data=[])
+
+        def _table(name: str):
+            tbl = MagicMock()
+            if name == "execucoes":
+                tbl.select.return_value.order.return_value.execute.return_value = exec_list_resp
+                tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = exec_list_resp
+                tbl.insert.return_value.execute.return_value = exec_insert_resp
+            else:
+                tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = empty_resp
+            return tbl
+
+        client = MagicMock()
+        client.table.side_effect = _table
+        render_sidebar(client, {"id": 7, "nome": "Ana", "pode_ver_todos": True})
+
+    at_sb = AppTest.from_function(_run_sidebar)
+    at_sb.run()
+    assert not at_sb.exception
+    clone_btn = next(b for b in at_sb.button if "Clonar Ciclo" in b.label)
+    clone_btn.click().run()
+    assert not at_sb.exception
+    assert any("Ciclo #2 clonado" in msg.value for msg in at_sb.success)
+
+    def _run_clone_tests():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.execution import render_execution_tab
+
+        src_resp = MagicMock(
+            data=[
+                {
+                    "test_id": "CT-001",
+                    "funcionalidade": "Auth",
+                    "titulo": "Login",
+                    "passos": "1",
+                    "esperado": "OK",
+                    "status": "OK",
+                    "observacao": "Obs",
+                }
+            ]
+        )
+        dest_resp = MagicMock(data=[{"test_id": "CT-001"}])
+        client = MagicMock()
+        tbl = client.table.return_value
+        tbl.select.return_value.eq.return_value.in_.return_value.order.return_value.execute.return_value = src_resp
+        tbl.select.return_value.eq.return_value.execute.return_value = dest_resp
+        tbl.insert.return_value.execute.return_value = MagicMock(data=[])
+
+        df_t = pd.DataFrame(
+            [{"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Passos": "1", "Esperado": "OK", "Status": "OK", "Observacao": "Obs"}]
+        )
+        render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t)
+
+    at_ct = AppTest.from_function(_run_clone_tests)
+    at_ct.run()
+    assert not at_ct.exception
+    ms = next(m for m in at_ct.multiselect if "Clonar" in m.label)
+    ms.select("CT-001")
+    clone_tests_btn = next(b for b in at_ct.button if "Clonar Selecionados" in b.label)
+    clone_tests_btn.click().run()
+    assert not at_ct.exception
+    assert any("CT-002" in msg.value for msg in at_ct.success)
+
+
+def test_batch_import_sections_render_in_criteria_and_execution_tabs() -> None:
+    def _run_tabs_with_import():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.criteria import render_criteria_tab
+        from app.ui.tabs.execution import render_execution_tab
+
+        client = MagicMock()
+        render_criteria_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_crits=pd.DataFrame())
+        render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=pd.DataFrame())
+
+    at = AppTest.from_function(_run_tabs_with_import)
+    at.run()
+    assert not at.exception
+    assert any("Importar Critérios" in exp.label for exp in at.expander)
+    assert any("Importar Casos de Teste" in exp.label for exp in at.expander)
+
+
+def test_execution_tab_filters_quick_execution_bug_shortcut_and_evidence_uploader() -> None:
+    def _run_agile_execution():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        import streamlit as st
+        from app.ui.tabs.execution import render_execution_tab
+
+        calls_log = st.session_state.setdefault("calls_log", [])
+        client = MagicMock()
+
+        def _table(name: str):
+            tbl = MagicMock()
+
+            def _update(payload):
+                calls_log.append((f"{name}.update", payload))
+                return tbl
+
+            def _insert(payload):
+                calls_log.append((f"{name}.insert", payload))
+                return tbl
+
+            tbl.update.side_effect = _update
+            tbl.insert.side_effect = _insert
+            tbl.eq.return_value = tbl
+            tbl.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client.table.side_effect = _table
+        if not st.session_state.get("_seeded_pdf_cache"):
+            st.session_state["_seeded_pdf_cache"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        df_t = pd.DataFrame(
+            [
+                {
+                    "ID": "CT-001",
+                    "Funcionalidade": "Auth",
+                    "Titulo": "Login válido",
+                    "Passos": "1. Entrar",
+                    "Esperado": "Painel",
+                    "Status": "Pendente",
+                    "Observacao": "",
+                },
+                {
+                    "ID": "CT-002",
+                    "Funcionalidade": "Pagamentos",
+                    "Titulo": "Checkout cartão",
+                    "Passos": "1. Pagar",
+                    "Esperado": "Aprovado",
+                    "Status": "Pendente",
+                    "Observacao": "",
+                },
+            ]
+        )
+        render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t)
+
+    at = AppTest.from_function(_run_agile_execution)
+    at.run()
+    assert not at.exception
+    assert any("Exibindo 2 de 2 casos" in cap.value for cap in at.caption)
+    assert any("Anexar Evidência ao Caso" in btn.label for btn in at.button)
+
+    # Filtra por módulo Pagamentos -> reduz para CT-002
+    mod_sb = next(sb for sb in at.selectbox if sb.label == "Filtrar por Módulo")
+    mod_sb.select("Pagamentos").run()
+    assert not at.exception
+    assert any("Exibindo 1 de 2 casos" in cap.value for cap in at.caption)
+
+    # Altera status para Falha e registra observação via Execução Rápida
+    status_sb = next(sb for sb in at.selectbox if sb.label == "Status do Caso")
+    status_sb.select("Falha").run()
+    assert not at.exception
+
+    obs_ta = next(ta for ta in at.text_area if ta.label == "Observação da Execução")
+    obs_ta.set_value("Erro 500 ao confirmar pagamento")
+    save_quick_btn = next(btn for btn in at.button if btn.label == "Atualizar Status e Observação")
+    save_quick_btn.click().run()
+    assert not at.exception
+    assert any("CT-002 atualizado para 'Falha'" in s.value for s in at.success)
+    assert "pdf_final" not in at.session_state
+    assert ("casos_teste.update", {"status": "Falha", "observacao": "Erro 500 ao confirmar pagamento"}) in at.session_state["calls_log"]
+
+    # Aciona atalho de registrar bug da falha
+    bug_btn = next(btn for btn in at.button if btn.label == "Registrar Bug da Falha")
+    bug_btn.click().run()
+    assert not at.exception
+    assert any("Bug registrado para o caso CT-002!" in s.value for s in at.success)
+    assert any(
+        action == "bugs.insert" and payload["funcionalidade"] == "Pagamentos" and "CT-002" in payload["titulo"]
+        for action, payload in at.session_state["calls_log"]
+    )
+
+
