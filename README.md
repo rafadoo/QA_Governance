@@ -22,7 +22,7 @@ Dependências de runtime em [requirements.txt](requirements.txt) e de desenvolvi
 |---|---|---|
 | `streamlit` | `1.68.0` | Interface web interativa, formulários, `data_editor`, abas e sessão |
 | `pandas` | `3.1.2` | Manipulação tabular e sanitização de ciclos, critérios, testes e bugs |
-| `plotly` | `7.2.0` | Gráficos interativos de pizza e barras no dashboard |
+| `plotly` | `5.24.1` | Gráficos interativos de pizza e barras no dashboard (faixa `<6.0.0` compatível com `kaleido==0.2.1`) |
 | `kaleido` | `0.2.1` | Exportação estática de gráficos Plotly para PNG (uso no PDF) |
 | `fpdf2` | `2.9.0` | Geração do relatório executivo em PDF (`QAReport`) |
 | `supabase` | `2.34.1` | Persistência no PostgreSQL (PostgREST) e upload no Supabase Storage |

@@ -1,6 +1,6 @@
 streamlit
 pandas
-plotly
+plotly>=5.24.0,<6.0.0
 kaleido==0.2.1
 fpdf2
 supabase

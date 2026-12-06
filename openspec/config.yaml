@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   Propósito: Sistema de Governança de QA (QA Governance) para apoio às sprints de desenvolvimento, permitindo gerenciar ciclos de execução, critérios de aceite, casos de teste, evidências em nuvem, defeitos (bugs) com rastreio de integração externa (Jira/Azure) e geração de relatórios executivos em PDF.
-  Stack: Python 3.12 (ambiente virtual obrigatório em ./venv), Streamlit 1.68.0, Pandas 3.1.2, Plotly 7.2.0, Kaleido 0.2.1 (renderização estática de gráficos), fpdf2 2.9.0 (geração de PDF), Supabase Python SDK 2.34.1 (PostgREST + Storage) e Requests 2.34.2.
+  Stack: Python 3.12 (ambiente virtual obrigatório em ./venv), Streamlit 1.68.0, Pandas 3.1.2, Plotly 5.24.1 (<6.0.0), Kaleido 0.2.1 (renderização estática de gráficos), fpdf2 2.9.0 (geração de PDF), Supabase Python SDK 2.34.1 (PostgREST + Storage) e Requests 2.34.2.
   Arquitetura atual: Aplicação monolítica em QaGovernance.py (421 linhas), configurada via st.secrets (SUPABASE_URL e SUPABASE_KEY), persistindo dados nas tabelas Supabase usuarios, execucoes, criterios, casos_teste, evidencias e bugs, além do bucket de storage evidencias.
   Restrições de desenvolvimento: Fluxo Spec-Driven Development (SDD) obrigatório via openspec/changes/ antes de qualquer alteração em arquivos .py; executar Python/pip/testes sempre via ./venv/bin/ (pytest ainda não instalado no ./venv atual); preservar idioma português na interface e na documentação de domínio.
 

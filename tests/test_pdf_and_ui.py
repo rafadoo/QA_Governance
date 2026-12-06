@@ -8,12 +8,17 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 from PIL import Image
+import pytest
 from streamlit.testing.v1 import AppTest
 
-from app.services.charts import build_bug_charts, build_execution_charts
+from app.services.charts import (
+    ChartExportError,
+    build_bug_charts,
+    build_execution_charts,
+    export_execution_charts_png,
+)
 from app.services.pdf_report import gerar_pdf_completo
 from app.ui.tabs.bugs import _build_functionality_options
-from app.ui.tabs.export import _export_chart_images
 
 _ENTRYPOINT = Path(__file__).resolve().parents[1] / "QaGovernance.py"
 
@@ -116,8 +121,39 @@ def test_dashboard_tab_empty_tests_and_bugs_stay_inside_tab() -> None:
     assert "Nenhum caso de teste" in at.info[0].value
 
 
+def test_export_execution_charts_png_and_pdf_integration(sample_testes_df, sample_criterios_df) -> None:
+    pie_png, bar_png = export_execution_charts_png(sample_testes_df)
+    assert isinstance(pie_png, bytes) and pie_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert isinstance(bar_png, bytes) and bar_png.startswith(b"\x89PNG\r\n\x1a\n")
+
+    pdf_bytes = gerar_pdf_completo(
+        ciclo_nome="Sprint Real com Gráficos",
+        df_testes=sample_testes_df,
+        df_crits=sample_criterios_df,
+        evs_data=[],
+        img_pie_path=pie_png,
+        img_bar_path=bar_png,
+    )
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 5000
+
+
+def test_export_execution_charts_png_raises_chart_export_error_with_versions(monkeypatch, sample_testes_df) -> None:
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Kaleido failure")
+
+    monkeypatch.setattr("plotly.graph_objects.Figure.to_image", _boom)
+
+    with pytest.raises(ChartExportError) as exc_info:
+        export_execution_charts_png(sample_testes_df)
+
+    msg = str(exc_info.value)
+    assert "plotly=" in msg
+    assert "kaleido=" in msg
+
+
 def test_export_tab_empty_tests_and_pdf_cache_invalidation(make_fake_supabase) -> None:
-    assert _export_chart_images(pd.DataFrame()) == (None, None)
+    assert export_execution_charts_png(pd.DataFrame()) == (None, None)
 
     def _run_export():
         from unittest.mock import MagicMock
@@ -142,5 +178,67 @@ def test_export_tab_empty_tests_and_pdf_cache_invalidation(make_fake_supabase) -
     assert not at.exception
     assert any("PDF gerado!" in msg.value for msg in at.success)
     assert at.session_state["pdf_final"]["exec_id"] == 1
+
+
+def test_export_tab_non_empty_tests_and_graceful_degradation(monkeypatch, sample_testes_df, sample_criterios_df) -> None:
+    def _run_export_with_data():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.export import render_export_tab
+
+        resp = MagicMock()
+        resp.data = []
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.order.return_value.execute.return_value = resp
+
+        df_t = pd.DataFrame(
+            [
+                {
+                    "ID": "CT-001",
+                    "Funcionalidade": "Login",
+                    "Titulo": "Autenticação com sucesso",
+                    "Passos": "1. Informar e-mail",
+                    "Esperado": "Acessar painel",
+                    "Status": "OK",
+                    "Observacao": "",
+                }
+            ]
+        )
+        render_export_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, df_crits=pd.DataFrame())
+
+    # 1) Caminho feliz real com Kaleido + Plotly < 6
+    at_ok = AppTest.from_function(_run_export_with_data)
+    at_ok.run()
+    assert not at_ok.exception
+    gerar_btn = next(btn for btn in at_ok.button if "Gerar Relatório PDF" in btn.label)
+    gerar_btn.click().run()
+    assert not at_ok.exception
+    assert not at_ok.warning
+    assert any("PDF gerado!" in msg.value for msg in at_ok.success)
+    assert at_ok.session_state["pdf_final"]["bytes"].startswith(b"%PDF-")
+
+    # 2) Degradação graciosa quando o motor de gráficos falha
+    def _fail_charts(*args, **kwargs):
+        raise ChartExportError("Kaleido indisponível")
+
+    monkeypatch.setattr("app.ui.tabs.export.export_execution_charts_png", _fail_charts)
+    at_deg = AppTest.from_function(_run_export_with_data)
+    at_deg.run()
+    gerar_btn_deg = next(btn for btn in at_deg.button if "Gerar Relatório PDF" in btn.label)
+    gerar_btn_deg.click().run()
+    assert not at_deg.exception
+    assert any("sem os gráficos" in msg.value for msg in at_deg.warning)
+    assert any("PDF gerado!" in msg.value for msg in at_deg.success)
+    assert at_deg.session_state["pdf_final"]["bytes"].startswith(b"%PDF-")
+
+    # Garante também que gerar_pdf_completo suporta modo charts_unavailable=True diretamente
+    pdf_degraded = gerar_pdf_completo(
+        ciclo_nome="Sprint Degradada",
+        df_testes=sample_testes_df,
+        df_crits=sample_criterios_df,
+        evs_data=[],
+        charts_unavailable=True,
+    )
+    assert pdf_degraded.startswith(b"%PDF-")
 
 

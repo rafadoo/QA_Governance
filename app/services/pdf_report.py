@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import io
 import logging
 import os
 from pathlib import Path
@@ -122,14 +123,29 @@ def _download_evidence_image(
         return tmp.name
 
 
+def _resolve_pdf_image_source(
+    image_input: str | bytes | io.BytesIO | None,
+) -> str | io.BytesIO | None:
+    """Converte caminho ou buffer de imagem em fonte aceita pelo fpdf2."""
+    if image_input is None:
+        return None
+    if isinstance(image_input, (bytes, bytearray)):
+        return io.BytesIO(bytes(image_input))
+    if isinstance(image_input, io.BytesIO):
+        image_input.seek(0)
+        return image_input
+    return image_input
+
+
 def gerar_pdf_completo(
     ciclo_nome: str,
     df_testes: pd.DataFrame,
     df_crits: pd.DataFrame,
     evs_data: Sequence[dict[str, Any]] | None = None,
-    img_pie_path: str | None = None,
-    img_bar_path: str | None = None,
+    img_pie_path: str | bytes | io.BytesIO | None = None,
+    img_bar_path: str | bytes | io.BytesIO | None = None,
     http_get: Callable[..., Any] = requests.get,
+    charts_unavailable: bool = False,
 ) -> bytes:
     """Gera o relatório completo de execução em PDF sem acesso direto ao banco."""
     pdf = QAReport()
@@ -213,11 +229,25 @@ def gerar_pdf_completo(
             new_y=YPos.NEXT,
         )
 
-    if img_pie_path and img_bar_path:
+    pie_source = _resolve_pdf_image_source(img_pie_path)
+    bar_source = _resolve_pdf_image_source(img_bar_path)
+    if pie_source is not None and bar_source is not None:
         pdf.ln(10)
-        pdf.image(img_pie_path, x=55, w=100)
+        pdf.image(pie_source, x=55, w=100)
         pdf.ln(5)
-        pdf.image(img_bar_path, x=20, w=170)
+        pdf.image(bar_source, x=20, w=170)
+    elif charts_unavailable:
+        pdf.ln(4)
+        pdf.set_font(pdf.font_family_name, "I", 9)
+        pdf.set_text_color(120, 120, 120)
+        pdf.multi_cell(
+            0,
+            6,
+            pdf.safe_text("Gráficos do dashboard indisponíveis neste ambiente de exportação."),
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_text_color(0, 0, 0)
 
     # --- PÁGINA 3: CRITÉRIOS DE ACEITE ---
     if not df_crits.empty:
