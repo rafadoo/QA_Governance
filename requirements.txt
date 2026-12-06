@@ -1,7 +1,7 @@
 streamlit
 pandas
 plotly
-kaleido==0.2.1
+kaleido>=1.0.0
 fpdf2
 supabase
 requests
