@@ -1,0 +1,48 @@
+# Ambientes virtuais Python
+venv/
+.venv/
+env/
+ENV/
+
+# Segredos, credenciais e configurações sensíveis
+.streamlit/secrets.toml
+*secrets*.toml
+.env
+.env.*
+*.pem
+*.key
+
+# Bytecode e artefatos de build Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Caches de testes, cobertura e análise estática
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+
+# Arquivos temporários, logs e PDFs gerados localmente
+*.log
+*.tmp
+*.temp
+QA_*.pdf
+
+# Editores, IDEs e sistema operacional
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
