@@ -251,12 +251,14 @@ def render_execution_tab(
             cur_status = clean_trimmed(sel_row.get("Status"), "Pendente")
             cur_obs = clean_text(sel_row.get("Observacao"), "")
 
-            if cur_func or cur_passos or cur_esperado:
-                st.caption(
-                    f"**Módulo:** {cur_func or 'Geral'} | **Esperado:** {cur_esperado or '-'}"
-                )
-                if cur_passos:
-                    st.text(cur_passos)
+            with st.container(border=True):
+                if cur_titulo:
+                    st.markdown(f"**Título:** {cur_titulo}")
+                st.markdown(f"**Módulo:** {cur_func or 'Geral'}")
+                st.markdown("**Passos:**")
+                st.markdown(cur_passos.replace("\n", "  \n") if cur_passos else "_Não informado_")
+                st.markdown("**Resultado Esperado:**")
+                st.markdown(cur_esperado.replace("\n", "  \n") if cur_esperado else "_Não informado_")
 
             normalized_quick_status = cur_status if cur_status in STATUS_OPCOES else STATUS_OPCOES[0]
             quick_status_key = f"quick_status_{exec_id}_{selected_quick_id}"
@@ -358,9 +360,21 @@ def render_execution_tab(
             if not all_crit_options:
                 st.caption("Cadastre critérios na aba 'Critérios' para vincular a este caso.")
             else:
-                crit_desc_map = (
+                crit_info_map = (
                     {
-                        clean_trimmed(crow.get("ID")): clean_trimmed(crow.get("Descricao"), "")
+                        clean_trimmed(crow.get("ID")): (
+                            f"{clean_trimmed(crow.get('ID'))}"
+                            + (
+                                f" ({clean_trimmed(crow.get('Funcionalidade'))})"
+                                if clean_trimmed(crow.get("Funcionalidade"))
+                                else ""
+                            )
+                            + (
+                                f" — {clean_trimmed(crow.get('Descricao'))}"
+                                if clean_trimmed(crow.get("Descricao"))
+                                else ""
+                            )
+                        )
                         for _, crow in crits_df.iterrows()
                         if clean_trimmed(crow.get("ID"))
                     }
@@ -376,13 +390,12 @@ def render_execution_tab(
                 selected_crits = st.multiselect(
                     "Critérios de Aceite Vinculados",
                     options=all_crit_options,
-                    format_func=lambda cid: (
-                        f"{cid} — {crit_desc_map[cid][:50]}"
-                        if crit_desc_map.get(cid)
-                        else cid
-                    ),
+                    format_func=lambda cid: crit_info_map.get(cid, cid),
                     key=quick_crits_key,
                 )
+                if selected_crits:
+                    for cid in selected_crits:
+                        st.caption(f"• {crit_info_map.get(cid, cid)}")
                 if st.button(
                     "Salvar Vínculos de Critérios",
                     key=f"quick_save_links_{exec_id}_{selected_quick_id}",
@@ -454,7 +467,13 @@ def render_execution_tab(
         num_rows="dynamic",
         use_container_width=True,
         column_config={
-            "Status": st.column_config.SelectboxColumn("Status", options=STATUS_OPCOES),
+            "ID": st.column_config.TextColumn("ID", width="small"),
+            "Funcionalidade": st.column_config.TextColumn("Funcionalidade", width="medium"),
+            "Titulo": st.column_config.TextColumn("Título", width="large"),
+            "Passos": st.column_config.TextColumn("Passos", width="large"),
+            "Esperado": st.column_config.TextColumn("Resultado Esperado", width="large"),
+            "Status": st.column_config.SelectboxColumn("Status", options=STATUS_OPCOES, width="small"),
+            "Observacao": st.column_config.TextColumn("Observação", width="medium"),
         },
     )
 

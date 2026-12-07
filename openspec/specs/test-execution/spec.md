@@ -77,7 +77,11 @@ O sistema MUST permitir importar casos de teste em lote via arquivos CSV, JSON o
 - **THEN** o sistema informa os erros encontrados na pré-visualização e não altera os casos de teste persistidos no ciclo
 
 ### Requirement: Fluxo ágil de execução, observações, registro de falha e evidência direta
-O sistema MUST fornecer filtros práticos na aba Execução (módulo, status e busca textual), execução rápida por caso selecionado com atualização direta de `Status` e `Observacao`, atalho para pré-preencher/registrar bug em falhas e upload direto de evidências vinculado ao caso em execução.
+O sistema MUST fornecer filtros práticos na aba Execução (módulo, status, busca textual e sem vínculo), execução rápida com visualização clara e com quebra automática de linha para títulos, módulos, passos e resultados esperados longos, atualização direta de `Status` e `Observacao`, atalho para registrar bug em falhas e upload direto de evidências vinculado ao caso.
+
+#### Scenario: Exibição legível de caso de teste com título e passos longos na Execução Rápida
+- **WHEN** o usuário seleciona na Execução Rápida um caso de teste com título extenso, módulo longo, múltiplos passos ou resultado esperado longo
+- **THEN** os detalhes do caso são exibidos com quebra automática de linha legível (sem rolagem horizontal forçada) e o contexto completo permanece visível acima dos campos de execução
 
 #### Scenario: Filtragem e atualização rápida de status e observação
 - **WHEN** o usuário filtra os casos por módulo, status ou texto, seleciona um `CT-XXX` no painel de execução rápida, altera o `Status` e registra uma `Observacao`

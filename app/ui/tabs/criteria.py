@@ -17,7 +17,8 @@ from app.repositories.links_repo import sync_links_for_criterion
 from app.services.qa_logic import (
     build_criteria_coverage_df,
     clean_trimmed,
-    filter_unlinked_criteria,
+    filter_criteria_df,
+    merge_filtered_criteria_edits,
     suggest_criterion_defaults,
 )
 from app.supabase_client import RepositoryError
@@ -34,8 +35,8 @@ def render_criteria_tab(
     df_testes: pd.DataFrame | None = None,
     links: list[dict] | None = None,
 ) -> None:
-    """Renderiza criação rápida, cobertura N:N, edição tabular e salvamento seguro de critérios."""
-    st.subheader(f"Critérios de Aceite - {ciclo_ativo}")
+    """Renderiza criação rápida, cobertura N:N, filtros, edição tabular e salvamento seguro de critérios."""
+    st.subheader(f"Critérios de Aceite — {ciclo_ativo}")
 
     flash_key = f"flash_crit_{exec_id}"
     if flash_msg := st.session_state.pop(flash_key, None):
@@ -111,6 +112,10 @@ def render_criteria_tab(
         title="📥 Importar Critérios em Lote (CSV / JSON / XLSX)",
     )
 
+    df_filtered = df_crits
+    filtered_ids: list[str] = existing_crit_ids
+    is_filtered = False
+
     if not df_crits.empty:
         links_list = links if links is not None else []
         tests_df = df_testes if df_testes is not None else pd.DataFrame()
@@ -135,20 +140,92 @@ def render_criteria_tab(
             f"({uncovered_count} sem vínculo)."
         )
 
+        linked_crit_ids = {
+            clean_trimmed(item.get("crit_id"))
+            for item in links_list
+            if clean_trimmed(item.get("crit_id"))
+        }
+        mod_options: list[str] = ["Todos"]
+        if "Funcionalidade" in df_crits.columns:
+            for val in df_crits["Funcionalidade"].tolist():
+                cleaned_mod = clean_trimmed(val)
+                if cleaned_mod and cleaned_mod not in mod_options:
+                    mod_options.append(cleaned_mod)
+
+        c_mod, c_stat, c_prio, c_txt = st.columns([1, 1, 1, 2])
+        filter_mod = c_mod.selectbox(
+            "Filtrar por Módulo",
+            options=mod_options,
+            key=f"crit_filter_mod_{exec_id}",
+        )
+        filter_status = c_stat.selectbox(
+            "Filtrar por Status",
+            options=["Todos", *STATUS_OPCOES],
+            key=f"crit_filter_status_{exec_id}",
+        )
+        filter_prio = c_prio.selectbox(
+            "Filtrar por Prioridade",
+            options=["Todos", *PRIORIDADE_OPCOES],
+            key=f"crit_filter_prio_{exec_id}",
+        )
+        filter_text = c_txt.text_input(
+            "Buscar Critério (ID, descrição, resp. ou tipo)",
+            key=f"crit_filter_text_{exec_id}",
+        )
+        only_unlinked = st.checkbox(
+            "Somente sem vínculo",
+            key=f"crit_only_unlinked_{exec_id}",
+        )
+
+        df_filtered = filter_criteria_df(
+            df_crits,
+            modulo=filter_mod,
+            status=filter_status,
+            prioridade=filter_prio,
+            search_text=filter_text,
+            only_unlinked=only_unlinked,
+            linked_crit_ids=linked_crit_ids,
+        )
+        is_filtered = (
+            filter_mod != "Todos"
+            or filter_status != "Todos"
+            or filter_prio != "Todos"
+            or bool(clean_trimmed(filter_text))
+            or only_unlinked
+        )
+        filtered_ids = (
+            [clean_trimmed(cid) for cid in df_filtered["ID"].tolist() if clean_trimmed(cid)]
+            if not df_filtered.empty and "ID" in df_filtered.columns
+            else []
+        )
+        st.caption(f"Exibindo {len(df_filtered)} de {len(df_crits)} critérios.")
+
         with st.expander("🔗 Cobertura e Vínculos com Casos de Teste (N:N)", expanded=False):
-            only_unlinked = st.checkbox(
-                "Somente sem vínculo",
-                key=f"crit_only_unlinked_{exec_id}",
+            display_cov = (
+                coverage_df[coverage_df["ID"].isin(set(filtered_ids))].reset_index(drop=True)
+                if is_filtered
+                else coverage_df
             )
-            display_cov = coverage_df
-            if only_unlinked:
-                unlinked_ids = set(filter_unlinked_criteria(df_crits, links_list)["ID"].tolist())
-                display_cov = coverage_df[coverage_df["ID"].isin(unlinked_ids)].reset_index(drop=True)
 
             if display_cov.empty:
-                st.info("Todos os critérios deste ciclo possuem ao menos um caso de teste vinculado.")
+                if only_unlinked and filter_mod == "Todos" and filter_status == "Todos" and filter_prio == "Todos" and not clean_trimmed(filter_text):
+                    st.info("Todos os critérios deste ciclo possuem ao menos um caso de teste vinculado.")
+                else:
+                    st.info("Nenhum critério encontrado para os filtros selecionados.")
             else:
-                st.dataframe(display_cov, use_container_width=True, hide_index=True)
+                st.dataframe(
+                    display_cov,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "ID": st.column_config.TextColumn("ID", width="small"),
+                        "Funcionalidade": st.column_config.TextColumn("Módulo", width="medium"),
+                        "Descricao": st.column_config.TextColumn("Descrição", width="large"),
+                        "Qtd_Casos": st.column_config.NumberColumn("Qtd."),
+                        "Casos_Vinculados": st.column_config.TextColumn("Casos Vinculados", width="medium"),
+                        "Status_Cobertura": st.column_config.TextColumn("Status Cobertura", width="small"),
+                    },
+                )
 
             if existing_crit_ids:
                 test_ids_opts = (
@@ -205,20 +282,35 @@ def render_criteria_tab(
                         except RepositoryError as exc:
                             st.error(str(exc))
 
+    editor_key = (
+        f"ed_c_{exec_id}_{filter_mod}_{filter_status}_{filter_prio}_{clean_trimmed(filter_text)}_{only_unlinked}"
+        if not df_crits.empty and is_filtered
+        else f"ed_c_{exec_id}"
+    )
     ed_c = st.data_editor(
-        df_crits,
-        key=f"ed_c_{exec_id}",
+        df_filtered,
+        key=editor_key,
         num_rows="dynamic",
         use_container_width=True,
         column_config={
-            "Status": st.column_config.SelectboxColumn("Status", options=STATUS_OPCOES),
-            "Prioridade": st.column_config.SelectboxColumn("Prioridade", options=PRIORIDADE_OPCOES),
+            "ID": st.column_config.TextColumn("ID", width="small"),
+            "Funcionalidade": st.column_config.TextColumn("Funcionalidade", width="medium"),
+            "Descricao": st.column_config.TextColumn("Descrição", width="large"),
+            "Tipo": st.column_config.TextColumn("Tipo", width="small"),
+            "Prioridade": st.column_config.SelectboxColumn("Prioridade", options=PRIORIDADE_OPCOES, width="small"),
+            "Responsavel": st.column_config.TextColumn("Responsável", width="small"),
+            "Status": st.column_config.SelectboxColumn("Status", options=STATUS_OPCOES, width="small"),
         },
     )
 
     if st.button("Salvar Critérios", use_container_width=True):
         try:
-            save_criteria(client, exec_id, ed_c)
+            df_to_save = (
+                merge_filtered_criteria_edits(df_crits, ed_c, visible_ids=filtered_ids)
+                if is_filtered
+                else ed_c
+            )
+            save_criteria(client, exec_id, df_to_save)
             invalidate_cycle_pdf_cache(exec_id)
             st.session_state[flash_key] = "Sincronizado!"
             st.rerun()

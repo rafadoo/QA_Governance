@@ -1020,6 +1020,566 @@ def test_evidences_tab_upload_refresh_and_clean_download_filename() -> None:
     assert any("Exibindo 2 de 2 evidência(s)" in cap.value for cap in at.caption)
 
 
+def test_sidebar_search_archived_create_and_edit_metadata_invalidates_pdf() -> None:
+    def _run_sidebar_mgmt():
+        from unittest.mock import MagicMock
+        import streamlit as st
+        from app.ui.sidebar import render_sidebar
+
+        cycles_store = st.session_state.setdefault(
+            "cycles_store",
+            [
+                {
+                    "id": 1,
+                    "titulo": "Sprint Ativa Portal",
+                    "user_id": 7,
+                    "data": "2026-12-05",
+                    "projeto": "Portal B2B",
+                    "status_ciclo": "Em Andamento",
+                    "descricao": "Escopo inicial",
+                },
+                {
+                    "id": 2,
+                    "titulo": "Sprint Antiga Mobile",
+                    "user_id": 7,
+                    "data": "2026-11-01",
+                    "projeto": "App Mobile",
+                    "status_ciclo": "Arquivado",
+                    "descricao": "Histórico",
+                },
+            ],
+        )
+        update_calls = st.session_state.setdefault("cycle_update_calls", [])
+        if not st.session_state.get("_seeded_pdf_sb"):
+            st.session_state["_seeded_pdf_sb"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        def _table(name: str):
+            tbl = MagicMock()
+            if name == "execucoes":
+                tbl.select.return_value.order.return_value.execute.side_effect = lambda: MagicMock(
+                    data=list(cycles_store)
+                )
+                tbl.select.return_value.eq.return_value.order.return_value.execute.side_effect = lambda: MagicMock(
+                    data=list(cycles_store)
+                )
+
+                def _insert(payload):
+                    new_id = max(r["id"] for r in cycles_store) + 1
+                    cycles_store.append({"id": new_id, **payload})
+                    ins = MagicMock()
+                    ins.execute.return_value = MagicMock(data=[{"id": new_id, **payload}])
+                    return ins
+
+                def _update(payload):
+                    update_calls.append(payload)
+                    for row in cycles_store:
+                        if row["id"] == 1:
+                            row.update(payload)
+                    upd = MagicMock()
+                    upd.eq.return_value.execute.return_value = MagicMock(data=[payload])
+                    return upd
+
+                tbl.insert.side_effect = _insert
+                tbl.update.side_effect = _update
+            else:
+                tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client = MagicMock()
+        client.table.side_effect = _table
+        exec_id, titulo = render_sidebar(client, {"id": 7, "nome": "Ana", "pode_ver_todos": True})
+        st.caption(f"ACTIVE_CYCLE={exec_id}|{titulo}")
+
+    at = AppTest.from_function(_run_sidebar_mgmt)
+    at.run()
+    assert not at.exception
+    # Por padrão, ciclo arquivado fica oculto e o ativo é selecionado
+    assert any("ACTIVE_CYCLE=1|Sprint Ativa Portal" in cap.value for cap in at.caption)
+    assert at.session_state["active_cycle_meta"]["projeto"] == "Portal B2B"
+
+    # Editar metadados do ciclo ativo deve atualizar dados e invalidar pdf_final
+    edit_title_input = next(ti for ti in at.text_input if ti.label == "Título do Ciclo *")
+    edit_title_input.set_value("Sprint Ativa Portal Revisada")
+    edit_proj_input = next(ti for ti in at.text_input if ti.label == "Projeto / Produto")
+    edit_proj_input.set_value("Portal B2B v2")
+    save_meta_btn = next(b for b in at.button if b.label == "Salvar Metadados do Ciclo")
+    save_meta_btn.click().run()
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+    assert any("Dados do ciclo atualizados!" in s.value for s in at.success)
+    assert at.session_state["cycle_update_calls"][-1]["projeto"] == "Portal B2B v2"
+
+    # Incluir ciclos arquivados + busca textual por "Mobile"
+    show_arch_cb = next(cb for cb in at.checkbox if cb.label == "Incluir ciclos arquivados")
+    show_arch_cb.check().run()
+    search_ti = next(ti for ti in at.text_input if ti.label == "Buscar Ciclo / Projeto")
+    search_ti.set_value("Mobile").run()
+    assert not at.exception
+    assert any("ACTIVE_CYCLE=2|Sprint Antiga Mobile" in cap.value for cap in at.caption)
+
+    # Limpa busca e testa criação de novo ciclo com projeto
+    search_ti = next(ti for ti in at.text_input if ti.label == "Buscar Ciclo / Projeto")
+    search_ti.set_value("").run()
+    new_title_ti = next(ti for ti in at.text_input if ti.label == "Título do Novo Ciclo")
+    new_title_ti.set_value("Sprint 3 Pagamentos")
+    new_proj_ti = next(ti for ti in at.text_input if ti.label == "Projeto / Produto (opcional)")
+    new_proj_ti.set_value("Checkout")
+    create_btn = next(b for b in at.button if b.label == "Criar Ciclo")
+    create_btn.click().run()
+    assert not at.exception
+    assert any("Ciclo criado com sucesso!" in s.value for s in at.success)
+
+
+def test_qa_governance_main_passes_context_and_renders_full_cycle_header(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    long_title = "Sprint 42 — Validação Integrada do Fluxo Completo de Pagamentos Internacionais e Conciliação"
+
+    def _table(name: str):
+        tbl = MagicMock()
+        if name == "execucoes":
+            rows = [
+                {
+                    "id": 10,
+                    "titulo": long_title,
+                    "user_id": 1,
+                    "data": "2026-12-07",
+                    "projeto": "Core Pagamentos",
+                    "status_ciclo": "Em Andamento",
+                    "descricao": "Validação end-to-end",
+                }
+            ]
+            tbl.select.return_value.order.return_value.execute.return_value = MagicMock(data=rows)
+            tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(data=rows)
+        elif name == "criterios":
+            tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(
+                data=[{"crit_id": "CA-001", "funcionalidade": "Pix", "descricao": "Validar Pix", "tipo": "Func", "prioridade": "Alta", "responsavel": "QA", "status": "OK"}]
+            )
+        elif name == "casos_teste":
+            tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(
+                data=[{"test_id": "CT-001", "funcionalidade": "Pix", "titulo": "Pix OK", "passos": "1. Enviar", "esperado": "200", "status": "OK", "observacao": ""}]
+            )
+        elif name == "bugs":
+            tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+        elif name == "evidencias":
+            tbl.select.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+        elif name == "criterio_caso_vinculos":
+            tbl.select.return_value.eq.return_value.order.return_value.order.return_value.execute.return_value = MagicMock(
+                data=[{"exec_id": 10, "crit_id": "CA-001", "test_id": "CT-001"}]
+            )
+        return tbl
+
+    fake_client = MagicMock()
+    fake_client.table.side_effect = _table
+    monkeypatch.setattr("app.supabase_client.init_supabase_client", lambda *args, **kwargs: fake_client)
+
+    at = AppTest.from_file(_ENTRYPOINT)
+    at.secrets["SUPABASE_URL"] = "https://example.supabase.co"
+    at.secrets["SUPABASE_KEY"] = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.fake"
+    at.session_state["user"] = {"id": 1, "nome": "Ana", "email": "ana@qa.test", "pode_ver_todos": True}
+    at.run()
+
+    assert not at.exception
+    assert any(long_title in md.value for md in at.markdown)
+    assert any("Core Pagamentos" in cap.value for cap in at.caption)
+    assert any(m.label == "Cobertura Critérios" and m.value == "100%" for m in at.metric)
+
+
+def test_charts_long_module_names_and_nan_normalization() -> None:
+    df_long = pd.DataFrame(
+        [
+            {"ID": "CT-001", "Funcionalidade": "Autenticação Corporativa Multi-Tenant SSO", "Status": "OK"},
+            {"ID": "CT-002", "Funcionalidade": "Autenticação Corporativa Multi-Tenant SSO", "Status": "Falha"},
+            {"ID": "CT-003", "Funcionalidade": float("nan"), "Status": float("nan")},
+            {"ID": "CT-004", "Funcionalidade": "Módulo 2", "Status": "OK"},
+            {"ID": "CT-005", "Funcionalidade": "Módulo 3", "Status": "Pendente"},
+            {"ID": "CT-006", "Funcionalidade": "Módulo 4", "Status": "Bloqueado"},
+            {"ID": "CT-007", "Funcionalidade": "Módulo 5", "Status": "Em Execucao"},
+            {"ID": "CT-008", "Funcionalidade": "Módulo 6", "Status": "N/A"},
+        ]
+    )
+    fig_pie, fig_bar = build_execution_charts(df_long)
+
+    pie_labels = list(fig_pie.data[0].labels)
+    assert "Pendente" in pie_labels
+    assert fig_bar.data[0].orientation == "h"
+
+    full_names = [row[0] for trace in fig_bar.data for row in trace.customdata]
+    assert "Autenticação Corporativa Multi-Tenant SSO" in full_names
+    assert "Sem Módulo" in full_names
+
+    pie_png, bar_png = export_execution_charts_png(df_long)
+    assert isinstance(pie_png, bytes) and pie_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert isinstance(bar_png, bytes) and bar_png.startswith(b"\x89PNG\r\n\x1a\n")
+
+    df_bugs_nan = pd.DataFrame(
+        [
+            {"prioridade": float("nan"), "status": "", "status_integracao": None},
+            {"prioridade": "Critica", "status": "Novo", "status_integracao": "Integrado"},
+        ]
+    )
+    fig_prio, fig_status = build_bug_charts(df_bugs_nan)
+    assert "Não Informada" in list(fig_prio.data[0].labels)
+    assert "Nao Integrado" in [trace.name for trace in fig_status.data]
+
+
+def test_dashboard_tab_full_data_ready_and_bugs_only_scenarios() -> None:
+    def _run_full_blocked():
+        import pandas as pd
+        from app.ui.tabs.dashboard import render_dashboard_tab
+
+        df_t = pd.DataFrame(
+            [
+                {"ID": "CT-001", "Funcionalidade": "Autenticação Corporativa Muito Longa", "Titulo": "Login", "Status": "OK"},
+                {"ID": "CT-002", "Funcionalidade": "Pagamentos Pix", "Titulo": "Pix sem saldo", "Status": "Falha"},
+            ]
+        )
+        df_c = pd.DataFrame(
+            [
+                {"ID": "CA-001", "Funcionalidade": "Autenticação Corporativa Muito Longa", "Descricao": "Login", "Status": "OK"},
+                {"ID": "CA-002", "Funcionalidade": "Pagamentos Pix", "Descricao": "Pix", "Status": "Pendente"},
+            ]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        df_b = pd.DataFrame(
+            [
+                {"id": 1, "titulo": "Erro 500 Pix", "funcionalidade": "Pagamentos Pix", "prioridade": "Critica", "status": "Novo", "status_integracao": "Nao Integrado"}
+            ]
+        )
+        cycles_df = pd.DataFrame(
+            [
+                {"id": 1, "projeto": "Portal B2B", "titulo": "Sprint 10", "status_ciclo": "Em Andamento", "data": "2026-12-07"}
+            ]
+        )
+        render_dashboard_tab(
+            "Sprint 10 — Título Completo Sem Cortes",
+            df_t,
+            df_b,
+            df_crits=df_c,
+            links=links,
+            evidences=[{"id": 1}],
+            cycle_meta={"projeto": "Portal B2B", "status_ciclo": "Em Andamento", "data": "2026-12-07", "descricao": "Objetivo da sprint"},
+            cycles_df=cycles_df,
+        )
+
+    at_full = AppTest.from_function(_run_full_blocked)
+    at_full.run()
+    assert not at_full.exception
+    assert any("Com Bloqueios / Atenção" in md.value for md in at_full.markdown)
+    assert any("Sprint 10 — Título Completo Sem Cortes" in md.value for md in at_full.markdown)
+    assert any(m.label == "Cobertura Critérios" and m.value == "50%" for m in at_full.metric)
+    assert len(at_full.dataframe) >= 2  # módulo + visão geral de ciclos
+
+    def _run_ready():
+        import pandas as pd
+        from app.ui.tabs.dashboard import render_dashboard_tab
+
+        df_t = pd.DataFrame([{"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Status": "OK"}])
+        render_dashboard_tab("Sprint OK", df_t, pd.DataFrame())
+
+    at_ready = AppTest.from_function(_run_ready)
+    at_ready.run()
+    assert not at_ready.exception
+    assert any("Apto para Liberação" in md.value for md in at_ready.markdown)
+
+    def _run_bugs_only():
+        import pandas as pd
+        from app.ui.tabs.dashboard import render_dashboard_tab
+
+        df_b = pd.DataFrame(
+            [{"id": 1, "titulo": "Erro layout", "funcionalidade": "UI", "prioridade": "Alta", "status": "Novo", "status_integracao": "Nao Integrado"}]
+        )
+        render_dashboard_tab("Sprint Só Bugs", pd.DataFrame(), df_b)
+
+    at_bugs = AppTest.from_function(_run_bugs_only)
+    at_bugs.run()
+    assert not at_bugs.exception
+    assert any("Nenhum caso de teste" in info.value for info in at_bugs.info)
+    assert any("Indicadores de Defeitos" in sub.value for sub in at_bugs.subheader)
+
+
+def test_gerar_pdf_completo_long_texts_tokens_portrait_image_and_bugs(monkeypatch) -> None:
+    import re
+    import zlib
+
+    portrait_buf = io.BytesIO()
+    Image.new("RGB", (120, 960), color=(75, 76, 106)).save(portrait_buf, format="PNG")
+    portrait_png = portrait_buf.getvalue()
+
+    def _fake_http_get(url: str, timeout: int = 10):
+        resp = MagicMock()
+        resp.content = portrait_png
+        resp.headers = {"Content-Type": "image/png"}
+        resp.raise_for_status.return_value = None
+        return resp
+
+    long_token = "https://api.exemplo.interno/v2/autenticacao/oauth2/callback_token_" + ("x" * 90)
+    long_crit_desc = (
+        "O sistema deve garantir que todas as regras de validacao fiscal, conciliacao bancaria e "
+        "auditoria contabil sejam aplicadas integralmente em lote sem truncamento de mensagens, "
+        * 5
+    ).strip() + f" FINAL_CRITERIO_INTEGRAL Referencia: {long_token}"
+    assert len(long_crit_desc) > 500
+
+    df_t = pd.DataFrame(
+        [
+            {
+                "ID": "CT-001",
+                "Funcionalidade": "Modulo de Conciliacao Financeira e Liquidacao Bancaria Internacional Avancada",
+                "Titulo": "Validar processamento completo com payload extenso e tokens continuos sem quebra natural",
+                "Passos": f"1. Acessar endpoint {long_token}\n2. Enviar lote com 500 transacoes",
+                "Esperado": "Todas as transacoes liquidadas e auditadas corretamente sem erro de layout.",
+                "Status": "Falha",
+                "Observacao": f"Erro retornado no token {long_token}",
+            }
+        ]
+    )
+    df_c = pd.DataFrame(
+        [
+            {
+                "ID": "CA-001",
+                "Funcionalidade": "Conciliacao Financeira Avancada",
+                "Descricao": long_crit_desc,
+                "Tipo": "Funcional",
+                "Prioridade": "Critica",
+                "Responsavel": "QA",
+                "Status": "Em Execucao",
+            }
+        ]
+    )
+    df_b = pd.DataFrame(
+        [
+            {
+                "id": 99,
+                "titulo": "Falha critica na liquidacao de lote internacional",
+                "funcionalidade": "Conciliacao Financeira",
+                "prioridade": "Critica",
+                "ambiente": "Homologacao",
+                "status": "Novo",
+                "id_externo": "JIRA-4242",
+                "status_integracao": "Integrado",
+                "descricao": f"Stacktrace completo na URL {long_token}",
+            }
+        ]
+    )
+    links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+    evs = [{"test_id": "CT-001", "caminho": "https://cdn.test/1/CT-001_retrato.png", "data": "2026-12-07"}]
+    cycle_meta = {
+        "projeto": "Plataforma Financeira Corporativa Global — Módulo Enterprise",
+        "status_ciclo": "Em Andamento",
+        "data": "2026-12-07",
+        "descricao": "Ciclo extenso de validação integrada com múltiplos critérios, defeitos e evidências verticais.",
+    }
+
+    pie_png, bar_png = export_execution_charts_png(df_t)
+    pdf_bytes = gerar_pdf_completo(
+        ciclo_nome="Sprint 99 — Homologação Completa de Pagamentos e Auditoria Contábil Multi-Moeda",
+        df_testes=df_t,
+        df_crits=df_c,
+        evs_data=evs,
+        img_pie_path=pie_png,
+        img_bar_path=bar_png,
+        http_get=_fake_http_get,
+        df_bugs=df_b,
+        links=links,
+        cycle_meta=cycle_meta,
+    )
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 8000
+    assert pdf_bytes.count(b"/Type /Page") >= 5
+
+    # Valida também via helvetica (ASCII legível nos streams) que não há truncamento nem omissões
+    monkeypatch.setattr("app.services.pdf_report._resolve_dejavu_font_dir", lambda: None)
+    pdf_ascii = gerar_pdf_completo(
+        ciclo_nome="Sprint 99",
+        df_testes=df_t,
+        df_crits=df_c,
+        evs_data=evs,
+        http_get=_fake_http_get,
+        df_bugs=df_b,
+        links=links,
+        cycle_meta=cycle_meta,
+    )
+    decompressed_chunks: list[str] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_ascii, flags=re.DOTALL):
+        try:
+            decompressed_chunks.append(zlib.decompress(match.group(1)).decode("latin-1", "ignore"))
+        except zlib.error:
+            pass
+    joined_streams = "\n".join(decompressed_chunks)
+    assert "FINAL_CRITERIO_INTEGRAL" in joined_streams
+    assert "JIRA-4242" in joined_streams
+    assert "CT-001_retrato.png" in joined_streams
+    assert "de 5" in joined_streams or "gina 1 de" in joined_streams
+
+
+def test_export_tab_forwards_context_and_sanitizes_download_filename(monkeypatch) -> None:
+    captured_calls: list[dict] = []
+
+    def _fake_pdf(**kwargs):
+        captured_calls.append(kwargs)
+        return b"%PDF-mock-content"
+
+    monkeypatch.setattr("app.ui.tabs.export.gerar_pdf_completo", _fake_pdf)
+    monkeypatch.setattr("app.ui.tabs.export.export_execution_charts_png", lambda df: (None, None))
+
+    def _run_export():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.export import render_export_tab
+
+        long_special_title = (
+            "Sprint / Homologação #42 🚀 — Fluxo Completo de Pagamentos Internacionais & Conciliação Bancária"
+        )
+        resp = MagicMock(data=[])
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.order.return_value.execute.return_value = resp
+
+        df_t = pd.DataFrame(
+            [{"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""}]
+        )
+        df_c = pd.DataFrame(
+            [{"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login válido", "Prioridade": "Alta", "Status": "OK"}]
+        )
+        df_b = pd.DataFrame(
+            [{"id": 1, "titulo": "Bug exemplo", "funcionalidade": "Auth", "prioridade": "Alta", "ambiente": "Homologação", "status": "Novo", "id_externo": "BUG-1", "status_integracao": "Integrado", "descricao": "Detalhe"}]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        meta = {"projeto": "Core", "status_ciclo": "Em Andamento", "data": "2026-12-07"}
+
+        render_export_tab(
+            client,
+            exec_id=1,
+            ciclo_ativo=long_special_title,
+            df_testes=df_t,
+            df_crits=df_c,
+            df_bugs=df_b,
+            links=links,
+            cycle_meta=meta,
+        )
+
+    at = AppTest.from_function(_run_export)
+    at.run()
+    assert not at.exception
+
+    gen_btn = next(b for b in at.button if "Gerar Relatório PDF" in b.label)
+    gen_btn.click().run()
+    assert not at.exception
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["df_bugs"] is not None and len(captured_calls[0]["df_bugs"]) == 1
+    assert captured_calls[0]["links"] == [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+    assert captured_calls[0]["cycle_meta"]["projeto"] == "Core"
+
+    dl_btn = next(b for b in at.download_button if b.label == "Baixar PDF")
+    assert dl_btn.proto.label == "Baixar PDF"
+
+    from app.services.qa_logic import build_cycle_pdf_filename
+
+    expected_name = build_cycle_pdf_filename(
+        "Sprint / Homologação #42 🚀 — Fluxo Completo de Pagamentos Internacionais & Conciliação Bancária"
+    )
+    assert expected_name.startswith("QA_")
+    assert expected_name.endswith(".pdf")
+    assert "/" not in expected_name
+    assert len(expected_name) <= 67
+
+
+def test_criteria_tab_filters_and_safe_merge_preserves_hidden_rows() -> None:
+    def _run_criteria_filters():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        import streamlit as st
+        from app.ui.tabs.criteria import render_criteria_tab
+
+        saved_payloads = st.session_state.setdefault("crit_saved_payloads", [])
+        client = MagicMock()
+
+        def _table(name: str):
+            tbl = MagicMock()
+            tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+                data=[
+                    {"crit_id": "CA-001", "funcionalidade": "Auth", "descricao": "Login", "tipo": "Func", "prioridade": "Alta", "responsavel": "QA", "status": "OK"},
+                    {"crit_id": "CA-002", "funcionalidade": "Pix", "descricao": "Validar transferência Pix acima do limite diário", "tipo": "Func", "prioridade": "Critica", "responsavel": "Ana", "status": "Pendente"},
+                ]
+            )
+            tbl.upsert.side_effect = lambda rows, **kw: saved_payloads.append(rows) or tbl
+            tbl.delete.return_value = tbl
+            tbl.eq.return_value = tbl
+            tbl.in_.return_value = tbl
+            tbl.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client.table.side_effect = _table
+
+        df_c = pd.DataFrame(
+            [
+                {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"},
+                {"ID": "CA-002", "Funcionalidade": "Pix", "Descricao": "Validar transferência Pix acima do limite diário", "Tipo": "Func", "Prioridade": "Critica", "Responsavel": "Ana", "Status": "Pendente"},
+            ]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        render_criteria_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_crits=df_c, links=links)
+
+    at = AppTest.from_function(_run_criteria_filters)
+    at.run()
+    assert not at.exception
+    assert any("Exibindo 2 de 2 critérios" in cap.value for cap in at.caption)
+
+    mod_sb = next(sb for sb in at.selectbox if sb.label == "Filtrar por Módulo")
+    mod_sb.select("Pix").run()
+    assert not at.exception
+    assert any("Exibindo 1 de 2 critérios" in cap.value for cap in at.caption)
+
+    save_btn = next(b for b in at.button if b.label == "Salvar Critérios")
+    save_btn.click().run()
+    assert not at.exception
+    assert any("Sincronizado!" in s.value for s in at.success)
+    # CA-001 oculto pelo filtro não foi deletado nem perdido no salvamento
+    assert at.session_state["crit_saved_payloads"] == []
+
+
+def test_execution_tab_long_text_wrapping_and_full_linked_criteria_display() -> None:
+    def _run_long_execution():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from app.ui.tabs.execution import render_execution_tab
+
+        long_crit_desc = (
+            "Critério detalhado para validar conciliação completa de pagamentos internacionais sem corte abrupto"
+        )
+        long_steps = "1. Abrir tela de checkout corporativo com múltiplos parâmetros\n2. Confirmar token longo e validar persistência"
+        long_expected = "Sistema exibe confirmação integral com todas as linhas quebradas corretamente"
+
+        df_c = pd.DataFrame(
+            [{"ID": "CA-001", "Funcionalidade": "Pagamentos", "Descricao": long_crit_desc, "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"}]
+        )
+        df_t = pd.DataFrame(
+            [
+                {
+                    "ID": "CT-001",
+                    "Funcionalidade": "Pagamentos Corporativos",
+                    "Titulo": "Execução com título extenso para validar quebra de linha na Execução Rápida",
+                    "Passos": long_steps,
+                    "Esperado": long_expected,
+                    "Status": "Pendente",
+                    "Observacao": "",
+                }
+            ]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        render_execution_tab(MagicMock(), exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, df_crits=df_c, links=links)
+
+    at = AppTest.from_function(_run_long_execution)
+    at.run()
+    assert not at.exception
+    assert len(at.text) == 0  # st.text substituído por markdown com quebra de linha
+    assert any("1. Abrir tela de checkout corporativo" in md.value for md in at.markdown)
+    assert any("sem corte abrupto" in cap.value for cap in at.caption)
+
+
+
+
 
 
 

@@ -12,8 +12,12 @@ from typing import Any, Iterable, Mapping, Sequence
 import pandas as pd
 
 from app.config import (
+    BUG_CRITICAL_PRIORITIES,
+    BUG_OPEN_STATUSES,
     CRITERIA_TEMPLATES,
+    CRITERIOS_COLUMNS,
     PRIORIDADE_OPCOES,
+    STATUS_OPCOES,
     TEST_TEMPLATES,
     TESTES_COLUMNS,
     USER_SESSION_KEYS,
@@ -539,16 +543,18 @@ def build_criteria_coverage_df(
     return pd.DataFrame(rows, columns=columns)
 
 
-def merge_filtered_test_edits(
+def merge_filtered_edits(
     df_all: pd.DataFrame | None,
     df_edited_filtered: pd.DataFrame | None,
     visible_ids: Iterable[Any] | None = None,
+    *,
+    default_columns: Sequence[str] = TESTES_COLUMNS,
 ) -> pd.DataFrame:
     """Mescla edições de uma grade filtrada sobre o conjunto completo preservando linhas ocultas."""
     columns = (
         list(df_all.columns)
         if df_all is not None and len(df_all.columns) > 0
-        else list(TESTES_COLUMNS)
+        else list(default_columns)
     )
     if df_edited_filtered is None:
         return df_all.copy() if df_all is not None else pd.DataFrame(columns=columns)
@@ -590,3 +596,411 @@ def merge_filtered_test_edits(
 
     merged_rows.extend(edited_by_id.values())
     return pd.DataFrame(merged_rows, columns=columns)
+
+
+def merge_filtered_test_edits(
+    df_all: pd.DataFrame | None,
+    df_edited_filtered: pd.DataFrame | None,
+    visible_ids: Iterable[Any] | None = None,
+) -> pd.DataFrame:
+    """Mescla edições da grade filtrada de casos de teste preservando linhas ocultas."""
+    return merge_filtered_edits(
+        df_all,
+        df_edited_filtered,
+        visible_ids=visible_ids,
+        default_columns=TESTES_COLUMNS,
+    )
+
+
+def merge_filtered_criteria_edits(
+    df_all: pd.DataFrame | None,
+    df_edited_filtered: pd.DataFrame | None,
+    visible_ids: Iterable[Any] | None = None,
+) -> pd.DataFrame:
+    """Mescla edições da grade filtrada de critérios preservando linhas ocultas."""
+    return merge_filtered_edits(
+        df_all,
+        df_edited_filtered,
+        visible_ids=visible_ids,
+        default_columns=CRITERIOS_COLUMNS,
+    )
+
+
+def filter_criteria_df(
+    df_crits: pd.DataFrame | None,
+    *,
+    modulo: str = "Todos",
+    status: str = "Todos",
+    prioridade: str = "Todos",
+    search_text: str = "",
+    only_unlinked: bool = False,
+    linked_crit_ids: Iterable[Any] | None = None,
+) -> pd.DataFrame:
+    """Filtra critérios de aceite por módulo, status, prioridade, texto e ausência de vínculo."""
+    if df_crits is None:
+        return pd.DataFrame(columns=list(CRITERIOS_COLUMNS))
+    if df_crits.empty:
+        return df_crits.copy()
+
+    filtered = df_crits.copy()
+
+    for col_name, filter_val in (
+        ("Funcionalidade", modulo),
+        ("Status", status),
+        ("Prioridade", prioridade),
+    ):
+        clean_val = clean_trimmed(filter_val)
+        if clean_val and clean_val != "Todos" and col_name in filtered.columns:
+            mask = filtered[col_name].apply(lambda v: clean_trimmed(v) == clean_val)
+            filtered = filtered[mask]
+
+    if only_unlinked and "ID" in filtered.columns:
+        linked_set = {
+            clean_trimmed(item)
+            for item in (linked_crit_ids if linked_crit_ids is not None else ())
+            if clean_trimmed(item)
+        }
+        filtered = filtered[filtered["ID"].apply(lambda v: clean_trimmed(v) not in linked_set)]
+
+    query = clean_trimmed(search_text).lower()
+    if query:
+        searchable_cols = [
+            col
+            for col in ("ID", "Funcionalidade", "Descricao", "Tipo", "Prioridade", "Responsavel")
+            if col in filtered.columns
+        ]
+        if searchable_cols:
+            mask_text = filtered[searchable_cols].apply(
+                lambda row: any(query in clean_text(row[col], "").lower() for col in searchable_cols),
+                axis=1,
+            )
+            filtered = filtered[mask_text]
+
+    return filtered.reset_index(drop=True)
+
+
+def wrap_label(
+    value: Any,
+    *,
+    max_line_len: int = 22,
+    max_lines: int = 2,
+    line_break: str = "<br>",
+    default: str = "Sem Módulo",
+) -> str:
+    """Quebra rótulos longos em múltiplas linhas para manter eixos e títulos legíveis."""
+    text = re.sub(r"\s+", " ", clean_trimmed(value, default)).strip()
+    if not text:
+        return default
+    if max_line_len <= 1:
+        return text
+
+    words = text.split(" ")
+    lines: list[str] = []
+    current = ""
+
+    for word in words:
+        while len(word) > max_line_len:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.append(word[:max_line_len])
+            word = word[max_line_len:]
+
+        candidate = f"{current} {word}".strip() if current else word
+        if len(candidate) <= max_line_len:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            current = word
+
+    if current:
+        lines.append(current)
+
+    if len(lines) > max_lines:
+        kept = lines[:max_lines]
+        tail = kept[-1]
+        if len(tail) >= max_line_len:
+            tail = tail[: max(1, max_line_len - 1)].rstrip()
+        kept[-1] = f"{tail}…"
+        return line_break.join(kept)
+
+    return line_break.join(lines)
+
+
+def soft_wrap_long_tokens(
+    value: Any,
+    max_token_len: int = 24,
+    default: str = "",
+) -> str:
+    """Insere quebras suaves em tokens contínuos muito longos preservando espaços e quebras."""
+    text = clean_text(value, default)
+    if not text or max_token_len <= 1:
+        return text
+
+    def _split_token(token: str) -> str:
+        if len(token) <= max_token_len:
+            return token
+        return " ".join(
+            token[i : i + max_token_len] for i in range(0, len(token), max_token_len)
+        )
+
+    wrapped_lines: list[str] = []
+    for line in text.splitlines(keepends=False):
+        parts = re.split(r"(\s+)", line)
+        rebuilt = "".join(
+            part if (not part or part.isspace()) else _split_token(part)
+            for part in parts
+        )
+        wrapped_lines.append(rebuilt)
+    return "\n".join(wrapped_lines)
+
+
+def build_cycle_pdf_filename(ciclo_ativo: Any, max_slug_len: int = 60) -> str:
+    """Gera nome de arquivo seguro e limitado para download do relatório PDF."""
+    raw_title = clean_trimmed(ciclo_ativo, "relatorio")
+    safe = sanitize_filename(raw_title)
+    stem, _ = os.path.splitext(safe)
+    if stem.lower().startswith("qa_"):
+        stem = stem[3:] or "relatorio"
+    if len(stem) > max_slug_len:
+        stem = stem[:max_slug_len].rstrip("._-") or "relatorio"
+    return f"QA_{stem}.pdf"
+
+
+def compute_cycle_health_summary(
+    df_testes: pd.DataFrame | None,
+    df_crits: pd.DataFrame | None = None,
+    links: Sequence[Mapping[str, Any]] | None = None,
+    df_bugs: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Calcula indicadores executivos de estado atual e prontidão de QA do ciclo."""
+    tests_df = df_testes if df_testes is not None else pd.DataFrame()
+    crits_df = df_crits if df_crits is not None else pd.DataFrame()
+    bugs_df = df_bugs if df_bugs is not None else pd.DataFrame()
+    links_list = list(links or [])
+
+    status_counts: dict[str, int] = {status: 0 for status in STATUS_OPCOES}
+    total_tests = len(tests_df) if not tests_df.empty else 0
+    if total_tests > 0 and "Status" in tests_df.columns:
+        for raw_status in tests_df["Status"].tolist():
+            norm_status = clean_trimmed(raw_status, "Pendente")
+            if norm_status not in status_counts:
+                status_counts[norm_status] = 0
+            status_counts[norm_status] += 1
+    elif total_tests > 0:
+        status_counts["Pendente"] = total_tests
+
+    ok_tests = status_counts.get("OK", 0)
+    failed_tests = status_counts.get("Falha", 0)
+    blocked_tests = status_counts.get("Bloqueado", 0)
+    failed_blocked_tests = failed_tests + blocked_tests
+    in_progress_tests = status_counts.get("Em Execucao", 0)
+    pending_tests = status_counts.get("Pendente", 0)
+    na_tests = status_counts.get("N/A", 0)
+
+    applicable_tests = max(0, total_tests - na_tests)
+    executed_tests = ok_tests + failed_blocked_tests
+    execution_rate = round((executed_tests / applicable_tests) * 100.0, 1) if applicable_tests > 0 else 0.0
+    pass_rate = round((ok_tests / applicable_tests) * 100.0, 1) if applicable_tests > 0 else 0.0
+
+    cov_df = build_criteria_coverage_df(crits_df, tests_df, links_list)
+    total_crits = len(cov_df)
+    covered_crits = int((cov_df["Qtd_Casos"] > 0).sum()) if total_crits > 0 else 0
+    uncovered_crits = total_crits - covered_crits
+    crits_ready = int((cov_df["Status_Cobertura"] == "OK").sum()) if total_crits > 0 else 0
+    crits_risk = int(cov_df["Status_Cobertura"].isin(["Falha", "Bloqueado"]).sum()) if total_crits > 0 else 0
+    coverage_rate = round((covered_crits / total_crits) * 100.0, 1) if total_crits > 0 else 0.0
+
+    total_bugs = len(bugs_df) if not bugs_df.empty else 0
+    open_bugs = 0
+    critical_open_bugs = 0
+    integrated_bugs = 0
+    if total_bugs > 0:
+        for _, brow in bugs_df.iterrows():
+            b_status = clean_trimmed(brow.get("status"), "Novo")
+            b_prio = clean_trimmed(brow.get("prioridade"), "Media")
+            b_int = clean_trimmed(brow.get("status_integracao"), "Nao Integrado")
+            is_open = b_status in BUG_OPEN_STATUSES
+            if is_open:
+                open_bugs += 1
+                if b_prio in BUG_CRITICAL_PRIORITIES:
+                    critical_open_bugs += 1
+            if b_int == "Integrado":
+                integrated_bugs += 1
+
+    if total_tests == 0:
+        readiness_label = "Sem Casos de Teste"
+        readiness_level = "info"
+    elif failed_blocked_tests > 0 or critical_open_bugs > 0:
+        readiness_label = "Com Bloqueios / Atenção"
+        readiness_level = "error"
+    elif executed_tests == 0 and in_progress_tests == 0:
+        readiness_label = "Sem Execução"
+        readiness_level = "warning"
+    elif pending_tests > 0 or in_progress_tests > 0 or open_bugs > 0:
+        readiness_label = "Em Andamento"
+        readiness_level = "warning"
+    elif ok_tests > 0:
+        readiness_label = "Apto para Liberação"
+        readiness_level = "success"
+    else:
+        readiness_label = "Sem Execução"
+        readiness_level = "warning"
+
+    return {
+        "total_tests": total_tests,
+        "applicable_tests": applicable_tests,
+        "executed_tests": executed_tests,
+        "ok_tests": ok_tests,
+        "failed_tests": failed_tests,
+        "blocked_tests": blocked_tests,
+        "failed_blocked_tests": failed_blocked_tests,
+        "in_progress_tests": in_progress_tests,
+        "pending_tests": pending_tests,
+        "na_tests": na_tests,
+        "execution_rate": execution_rate,
+        "pass_rate": pass_rate,
+        "status_counts": status_counts,
+        "total_crits": total_crits,
+        "covered_crits": covered_crits,
+        "uncovered_crits": uncovered_crits,
+        "crits_ready": crits_ready,
+        "crits_risk": crits_risk,
+        "coverage_rate": coverage_rate,
+        "total_bugs": total_bugs,
+        "open_bugs": open_bugs,
+        "critical_open_bugs": critical_open_bugs,
+        "integrated_bugs": integrated_bugs,
+        "readiness_label": readiness_label,
+        "readiness_level": readiness_level,
+    }
+
+
+def build_module_health_df(
+    df_testes: pd.DataFrame | None,
+    df_crits: pd.DataFrame | None = None,
+    links: Sequence[Mapping[str, Any]] | None = None,
+    df_bugs: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Consolida o estado atual de testes, critérios e bugs por módulo."""
+    columns = [
+        "Modulo",
+        "Total_Casos",
+        "Executados",
+        "OK",
+        "Falha_Bloq",
+        "Pendentes",
+        "Taxa_Aprovacao_Pct",
+        "Criterios",
+        "Criterios_Cobertos",
+        "Bugs_Abertos",
+        "Total_Bugs",
+        "Situacao",
+    ]
+    tests_df = df_testes if df_testes is not None else pd.DataFrame()
+    crits_df = df_crits if df_crits is not None else pd.DataFrame()
+    bugs_df = df_bugs if df_bugs is not None else pd.DataFrame()
+    cov_df = build_criteria_coverage_df(crits_df, tests_df, list(links or []))
+
+    modules: dict[str, dict[str, Any]] = {}
+
+    def _bucket(raw_mod: Any) -> dict[str, Any]:
+        mod_name = clean_trimmed(raw_mod, "Sem Módulo")
+        return modules.setdefault(
+            mod_name,
+            {
+                "Modulo": mod_name,
+                "Total_Casos": 0,
+                "Executados": 0,
+                "OK": 0,
+                "Falha_Bloq": 0,
+                "Pendentes": 0,
+                "NA": 0,
+                "Taxa_Aprovacao_Pct": 0.0,
+                "Criterios": 0,
+                "Criterios_Cobertos": 0,
+                "Bugs_Abertos": 0,
+                "Critical_Bugs_Abertos": 0,
+                "Total_Bugs": 0,
+            },
+        )
+
+    if not tests_df.empty:
+        for _, row in tests_df.iterrows():
+            entry = _bucket(row.get("Funcionalidade"))
+            status = clean_trimmed(row.get("Status"), "Pendente")
+            entry["Total_Casos"] += 1
+            if status == "OK":
+                entry["OK"] += 1
+                entry["Executados"] += 1
+            elif status in {"Falha", "Bloqueado"}:
+                entry["Falha_Bloq"] += 1
+                entry["Executados"] += 1
+            elif status == "N/A":
+                entry["NA"] += 1
+            else:
+                entry["Pendentes"] += 1
+
+    if not cov_df.empty:
+        for _, row in cov_df.iterrows():
+            entry = _bucket(row.get("Funcionalidade"))
+            entry["Criterios"] += 1
+            if int(row.get("Qtd_Casos", 0)) > 0:
+                entry["Criterios_Cobertos"] += 1
+
+    if not bugs_df.empty:
+        for _, row in bugs_df.iterrows():
+            entry = _bucket(row.get("funcionalidade"))
+            entry["Total_Bugs"] += 1
+            b_status = clean_trimmed(row.get("status"), "Novo")
+            b_prio = clean_trimmed(row.get("prioridade"), "Media")
+            if b_status in BUG_OPEN_STATUSES:
+                entry["Bugs_Abertos"] += 1
+                if b_prio in BUG_CRITICAL_PRIORITIES:
+                    entry["Critical_Bugs_Abertos"] += 1
+
+    if not modules:
+        return pd.DataFrame(columns=columns)
+
+    rows: list[dict[str, Any]] = []
+    for entry in modules.values():
+        applicable = max(0, entry["Total_Casos"] - entry["NA"])
+        pass_pct = round((entry["OK"] / applicable) * 100.0, 1) if applicable > 0 else 0.0
+        if entry["Falha_Bloq"] > 0 or entry["Critical_Bugs_Abertos"] > 0:
+            situacao = "Crítico"
+        elif entry["Pendentes"] > 0 or entry["Bugs_Abertos"] > 0:
+            situacao = "Atenção"
+        elif entry["OK"] > 0:
+            situacao = "OK"
+        elif entry["NA"] > 0:
+            situacao = "N/A"
+        else:
+            situacao = "Sem Casos"
+
+        rows.append(
+            {
+                "Modulo": entry["Modulo"],
+                "Total_Casos": entry["Total_Casos"],
+                "Executados": entry["Executados"],
+                "OK": entry["OK"],
+                "Falha_Bloq": entry["Falha_Bloq"],
+                "Pendentes": entry["Pendentes"],
+                "Taxa_Aprovacao_Pct": pass_pct,
+                "Criterios": entry["Criterios"],
+                "Criterios_Cobertos": entry["Criterios_Cobertos"],
+                "Bugs_Abertos": entry["Bugs_Abertos"],
+                "Total_Bugs": entry["Total_Bugs"],
+                "Situacao": situacao,
+            }
+        )
+
+    rows.sort(
+        key=lambda r: (
+            -r["Falha_Bloq"],
+            -r["Bugs_Abertos"],
+            -r["Pendentes"],
+            r["Modulo"].lower(),
+        )
+    )
+    return pd.DataFrame(rows, columns=columns)

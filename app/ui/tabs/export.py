@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, Mapping, Sequence
 
 import pandas as pd
 import streamlit as st
@@ -11,7 +12,7 @@ from supabase import Client
 from app.repositories.evidence_repo import fetch_evidences
 from app.services.charts import ChartExportError, export_execution_charts_png
 from app.services.pdf_report import gerar_pdf_completo
-from app.services.qa_logic import clean_trimmed
+from app.services.qa_logic import build_cycle_pdf_filename, clean_trimmed
 from app.supabase_client import RepositoryError
 from app.ui.components.evidence_uploader import render_evidence_uploader
 
@@ -24,6 +25,10 @@ def render_export_tab(
     ciclo_ativo: str,
     df_testes: pd.DataFrame,
     df_crits: pd.DataFrame,
+    *,
+    df_bugs: pd.DataFrame | None = None,
+    links: Sequence[Mapping[str, Any]] | None = None,
+    cycle_meta: Mapping[str, Any] | None = None,
 ) -> None:
     """Renderiza upload seguro de evidências e geração/download do relatório PDF."""
     st.subheader("Anexos na Nuvem")
@@ -69,6 +74,9 @@ def render_export_tab(
                 img_pie_path=pie_img,
                 img_bar_path=bar_img,
                 charts_unavailable=charts_unavailable,
+                df_bugs=df_bugs,
+                links=links,
+                cycle_meta=cycle_meta,
             )
             st.session_state["pdf_final"] = {"exec_id": exec_id, "bytes": pdf_data}
             st.success("PDF gerado!")
@@ -80,9 +88,11 @@ def render_export_tab(
 
     cached_pdf = st.session_state.get("pdf_final")
     if isinstance(cached_pdf, dict) and cached_pdf.get("exec_id") == exec_id:
+        download_name = build_cycle_pdf_filename(ciclo_ativo)
         st.download_button(
             "Baixar PDF",
             cached_pdf["bytes"],
-            f"QA_{ciclo_ativo}.pdf",
+            download_name,
+            mime="application/pdf",
             use_container_width=True,
         )

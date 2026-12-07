@@ -16,24 +16,31 @@ from app.services.qa_logic import (
     build_cloned_criteria_rows,
     build_cloned_test_rows,
     build_criteria_coverage_df,
+    build_cycle_pdf_filename,
+    build_module_health_df,
     compute_criteria_coverage_status,
+    compute_cycle_health_summary,
     compute_integration_status,
     compute_next_auto_id,
     diff_link_targets,
     diff_records_by_key,
+    filter_criteria_df,
     filter_tests_df,
     filter_unlinked_criteria,
     hash_password,
     is_blank,
+    merge_filtered_criteria_edits,
     merge_filtered_test_edits,
     sanitize_criteria_rows,
     sanitize_filename,
     sanitize_test_rows,
     sanitize_user_session,
+    soft_wrap_long_tokens,
     suggest_criterion_defaults,
     suggest_test_defaults,
     validate_non_empty,
     verify_password,
+    wrap_label,
 )
 
 
@@ -412,3 +419,96 @@ def test_traceability_coverage_and_unlinked_filters() -> None:
     to_add, to_remove = diff_link_targets(["CA-001", "CA-002"], ["CA-002", "CA-003", "CA-003"])
     assert to_add == ["CA-003"]
     assert to_remove == ["CA-001"]
+
+
+def test_wrap_label_soft_wrap_and_pdf_filename() -> None:
+    assert wrap_label(float("nan")) == "Sem Módulo"
+    wrapped = wrap_label("Gestão Financeira / Conciliação Bancária Automática", max_line_len=18, max_lines=2)
+    assert "<br>" in wrapped
+    assert wrapped.endswith("…")
+
+    long_token = "https://exemplo.interno.empresa.com.br/api/v2/recurso_extremamente_longo_para_teste_pdf"
+    soft = soft_wrap_long_tokens(f"URL: {long_token}\nFim", max_token_len=20)
+    assert "\nFim" in soft
+    assert all(len(part) <= 20 for part in soft.split())
+
+    fname = build_cycle_pdf_filename("Projeto 🚀 / Sprint 99 — " + ("X" * 90))
+    assert fname.startswith("QA_")
+    assert fname.endswith(".pdf")
+    assert len(fname) <= 67
+
+
+def test_filter_criteria_and_merge_edits() -> None:
+    df_crits = pd.DataFrame(
+        [
+            {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login com MFA", "Tipo": "Segurança", "Prioridade": "Alta", "Responsavel": "Ana", "Status": "OK"},
+            {"ID": "CA-002", "Funcionalidade": "Pix", "Descricao": "Transferência instantânea", "Tipo": "Funcional", "Prioridade": "Critica", "Responsavel": "Leo", "Status": "Pendente"},
+        ]
+    )
+    filtered = filter_criteria_df(
+        df_crits,
+        modulo="Pix",
+        prioridade="Critica",
+        search_text="instantânea",
+        only_unlinked=True,
+        linked_crit_ids=["CA-001"],
+    )
+    assert filtered["ID"].tolist() == ["CA-002"]
+
+    edited = filtered.copy()
+    edited.loc[0, "Status"] = "OK"
+    merged = merge_filtered_criteria_edits(df_crits, edited, visible_ids=["CA-002"])
+    assert merged["ID"].tolist() == ["CA-001", "CA-002"]
+    assert merged.loc[merged["ID"] == "CA-002", "Status"].iloc[0] == "OK"
+
+
+def test_compute_cycle_health_summary_and_module_health() -> None:
+    empty_summary = compute_cycle_health_summary(pd.DataFrame())
+    assert empty_summary["readiness_label"] == "Sem Casos de Teste"
+    assert empty_summary["readiness_level"] == "info"
+
+    df_tests = pd.DataFrame(
+        [
+            {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "T1", "Status": "OK"},
+            {"ID": "CT-002", "Funcionalidade": "Auth", "Titulo": "T2", "Status": "N/A"},
+            {"ID": "CT-003", "Funcionalidade": "", "Titulo": "T3", "Status": "Falha"},
+        ]
+    )
+    df_crits = pd.DataFrame(
+        [
+            {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login"},
+            {"ID": "CA-002", "Funcionalidade": "Pagamentos", "Descricao": "Checkout"},
+        ]
+    )
+    links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+    df_bugs = pd.DataFrame(
+        [
+            {"id": 1, "funcionalidade": "Auth", "prioridade": "Critica", "status": "Novo", "status_integracao": "Nao Integrado"},
+            {"id": 2, "funcionalidade": "Pagamentos", "prioridade": "Baixa", "status": "Validado", "status_integracao": "Integrado"},
+        ]
+    )
+
+    summary = compute_cycle_health_summary(df_tests, df_crits, links, df_bugs)
+    assert summary["total_tests"] == 3
+    assert summary["applicable_tests"] == 2
+    assert summary["executed_tests"] == 2
+    assert summary["execution_rate"] == 100.0
+    assert summary["pass_rate"] == 50.0
+    assert summary["coverage_rate"] == 50.0
+    assert summary["open_bugs"] == 1
+    assert summary["critical_open_bugs"] == 1
+    assert summary["readiness_label"] == "Com Bloqueios / Atenção"
+
+    mod_df = build_module_health_df(df_tests, df_crits, links, df_bugs)
+    assert mod_df["Modulo"].tolist()[0] == "Sem Módulo"
+    assert "Auth" in mod_df["Modulo"].tolist()
+    assert mod_df.loc[mod_df["Modulo"] == "Auth", "Situacao"].iloc[0] == "Crítico"
+
+    ready_summary = compute_cycle_health_summary(
+        pd.DataFrame([{"ID": "CT-001", "Funcionalidade": "Auth", "Status": "OK"}]),
+        pd.DataFrame([{"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Ok"}]),
+        [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}],
+        pd.DataFrame(),
+    )
+    assert ready_summary["readiness_label"] == "Apto para Liberação"
+    assert ready_summary["readiness_level"] == "success"

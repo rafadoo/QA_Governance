@@ -51,6 +51,27 @@ def main() -> None:
         st.info("Crie ou selecione um ciclo de execução na barra lateral para começar.")
         return
 
+    active_cycle_meta = st.session_state.get("active_cycle_meta") or {
+        "id": exec_id,
+        "titulo": ciclo_ativo,
+        "projeto": "",
+        "status_ciclo": "Em Andamento",
+        "data": "",
+        "descricao": "",
+    }
+    cycles_df = st.session_state.get("cycles_df")
+
+    projeto_label = str(active_cycle_meta.get("projeto") or "").strip()
+    status_label = str(active_cycle_meta.get("status_ciclo") or "Em Andamento").strip()
+    data_label = str(active_cycle_meta.get("data") or "").strip()
+    header_parts = [f"**Status:** `{status_label}`"]
+    if projeto_label:
+        header_parts.insert(0, f"**Projeto:** {projeto_label}")
+    if data_label:
+        header_parts.append(f"**Data:** {data_label}")
+    st.markdown(f"### {ciclo_ativo}")
+    st.caption(" | ".join(header_parts))
+
     try:
         df_c = fetch_criteria(supabase, exec_id)
         df_t = fetch_tests(supabase, exec_id)
@@ -73,7 +94,16 @@ def main() -> None:
     )
 
     with tabs[0]:
-        render_dashboard_tab(ciclo_ativo, df_t, df_bugs)
+        render_dashboard_tab(
+            ciclo_ativo,
+            df_t,
+            df_bugs,
+            df_crits=df_c,
+            links=links,
+            evidences=evidences,
+            cycle_meta=active_cycle_meta,
+            cycles_df=cycles_df,
+        )
 
     with tabs[1]:
         render_criteria_tab(supabase, exec_id, ciclo_ativo, df_c, df_testes=df_t, links=links)
@@ -94,7 +124,16 @@ def main() -> None:
         render_evidences_tab(supabase, exec_id, ciclo_ativo, df_t, evidences=evidences)
 
     with tabs[4]:
-        render_export_tab(supabase, exec_id, ciclo_ativo, df_t, df_c)
+        render_export_tab(
+            supabase,
+            exec_id,
+            ciclo_ativo,
+            df_t,
+            df_c,
+            df_bugs=df_bugs,
+            links=links,
+            cycle_meta=active_cycle_meta,
+        )
 
     with tabs[5]:
         render_bugs_tab(supabase, exec_id, ciclo_ativo, df_t, df_bugs)

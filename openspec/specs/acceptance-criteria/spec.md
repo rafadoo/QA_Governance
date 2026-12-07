@@ -106,3 +106,14 @@ O sistema MUST oferecer filtro rápido na aba Critérios para isolar critérios 
 #### Scenario: Sincronização do seletor após vínculo alterado na aba Execução
 - **WHEN** o usuário já visualizou o seletor de casos de `CA-001` na aba Critérios e posteriormente vincula ou remove um caso para `CA-001` na Execução Rápida (ou importa/clona casos)
 - **THEN** ao retornar à aba Critérios o seletor de casos vinculados de `CA-001` reflete imediatamente o conjunto persistido no banco sem manter seleção obsoleta em sessão
+
+### Requirement: Filtros operacionais e visualização clara de critérios longos
+Na aba `"Critérios"`, o sistema MUST oferecer filtros práticos por módulo, status, prioridade e busca textual (além do filtro de critérios sem vínculo), exibindo a contagem filtrada e apresentando o título completo do ciclo e colunas de descrição com leitura confortável para textos longos.
+
+#### Scenario: Filtragem combinada de critérios na aba Critérios
+- **WHEN** o usuário aplica filtro por módulo, status, prioridade ou texto na aba `"Critérios"`
+- **THEN** a visualização de cobertura e resumo exibe os critérios correspondentes com contagem atualizada e preserva os critérios ocultos ao salvar alterações
+
+#### Scenario: Leitura de descrição longa de critério
+- **WHEN** um critério possui descrição extensa na aba `"Critérios"`
+- **THEN** a grade e a visão de cobertura exibem configuração adequada de largura/consulta permitindo ler o conteúdo completo sem perda silenciosa

@@ -12,7 +12,7 @@ import pytest
 from app.repositories.auth_repo import authenticate_user
 from app.repositories.bugs_repo import create_bug, fetch_bugs, update_bugs
 from app.repositories.criteria_repo import create_criterion, import_criteria_batch, save_criteria
-from app.repositories.cycles_repo import clone_cycle, create_cycle, list_cycles
+from app.repositories.cycles_repo import clone_cycle, create_cycle, list_cycles, update_cycle
 from app.repositories.evidence_repo import (
     fetch_evidence_image_bytes,
     fetch_evidences,
@@ -81,20 +81,74 @@ def test_authenticate_user_validation_and_error(make_fake_supabase) -> None:
         authenticate_user(client, "a@b.com", "123")
 
 
-def test_cycles_repo_validation_and_ordering(make_fake_supabase) -> None:
-    builder = FakeQueryBuilder(data=[{"id": 1, "titulo": "Sprint 1"}, {"id": 2, "titulo": "Sprint 1"}])
+def test_cycles_repo_validation_ordering_metadata_and_fallback(make_fake_supabase) -> None:
+    builder = FakeQueryBuilder(
+        data=[
+            {"id": 1, "titulo": "Sprint Antiga", "status_ciclo": "Arquivado"},
+            {"id": 2, "titulo": "Sprint 1", "status_ciclo": "Em Andamento"},
+            {"id": 3, "titulo": "Sprint 2", "status_ciclo": "Planejamento"},
+        ]
+    )
     client = make_fake_supabase({"execucoes": builder})
 
     df = list_cycles(client, user_id=9, pode_ver_todos=False)
-    assert len(df) == 2
+    assert len(df) == 3
     assert ("eq", ("user_id", 9)) in builder.calls
-    assert ("order", ("id", False)) in builder.calls
+    assert ("order", ("id", True)) in builder.calls
+    # Ciclos ativos mais recentes primeiro, arquivados depois
+    assert df["id"].tolist() == [3, 2, 1]
+    assert list(df.columns) >= ["id", "titulo", "projeto", "status_ciclo", "descricao"]
 
     with pytest.raises(ValueError, match="Título do Novo Ciclo"):
         create_cycle(client, user_id=9, titulo="   ")
 
-    create_cycle(client, user_id=9, titulo="Sprint 2")
-    assert any(call[0] == "insert" and call[1]["titulo"] == "Sprint 2" for call in builder.calls)
+    used_full = create_cycle(
+        client,
+        user_id=9,
+        titulo="Sprint 3",
+        projeto="Portal B2B",
+        status_ciclo="Planejamento",
+        descricao="Escopo inicial",
+    )
+    assert used_full is True
+    assert any(
+        call[0] == "insert"
+        and call[1]["titulo"] == "Sprint 3"
+        and call[1]["projeto"] == "Portal B2B"
+        and call[1]["status_ciclo"] == "Planejamento"
+        for call in builder.calls
+    )
+
+    updated_full = update_cycle(
+        client,
+        exec_id=2,
+        titulo="Sprint 1 - Revisada",
+        projeto="Portal B2B",
+        status_ciclo="Concluído",
+        descricao="Finalizada",
+    )
+    assert updated_full is True
+    assert any(
+        call[0] == "update" and call[1]["status_ciclo"] == "Concluído"
+        for call in builder.calls
+    )
+
+    # Fallback quando colunas opcionais ainda não existem no banco
+    class MissingMetadataColumnBuilder(FakeQueryBuilder):
+        def execute(self):
+            write_calls = [
+                payload
+                for action, payload in self.calls
+                if action in {"insert", "update"} and isinstance(payload, dict)
+            ]
+            if write_calls and "status_ciclo" in write_calls[-1]:
+                raise RuntimeError("PGRST204: Could not find the 'status_ciclo' column of 'execucoes'")
+            return super().execute()
+
+    fallback_builder = MissingMetadataColumnBuilder()
+    fallback_client = make_fake_supabase({"execucoes": fallback_builder})
+    assert create_cycle(fallback_client, user_id=9, titulo="Sprint Fallback", projeto="App") is False
+    assert update_cycle(fallback_client, exec_id=1, titulo="Sprint Renomeada", status_ciclo="Arquivado") is False
 
 
 def test_save_criteria_does_not_delete_when_insert_fails(make_fake_supabase) -> None:
@@ -268,21 +322,34 @@ def test_clone_tests_and_clone_cycle_with_compensation(make_fake_supabase) -> No
     assert inserted_batch[0]["status"] == "Pendente"
     assert inserted_batch[0]["observacao"] == ""
 
-    # Clone de ciclo completo sem copiar evidências
-    exec_builder = FakeQueryBuilder(data=[{"id": 99, "titulo": "Sprint Clonada"}])
+    # Clone de ciclo completo com vínculos N:N e sem copiar evidências
+    exec_builder = FakeQueryBuilder(data=[{"id": 99, "titulo": "Sprint Clonada", "projeto": "Core"}])
     crit_builder = FakeQueryBuilder(
         data=[{"crit_id": "CA-001", "funcionalidade": "Auth", "descricao": "Desc", "tipo": "Func", "prioridade": "Alta", "responsavel": "QA", "status": "OK"}]
     )
     test_builder = FakeQueryBuilder(
         data=[{"test_id": "CT-001", "funcionalidade": "Auth", "titulo": "Login", "passos": "", "esperado": "", "status": "OK", "observacao": "Ok"}]
     )
+    links_builder = FakeQueryBuilder(
+        data=[{"crit_id": "CA-001", "test_id": "CT-001"}]
+    )
     ev_builder = FakeQueryBuilder()
     cycle_client = make_fake_supabase(
-        {"execucoes": exec_builder, "criterios": crit_builder, "casos_teste": test_builder, "evidencias": ev_builder}
+        {
+            "execucoes": exec_builder,
+            "criterios": crit_builder,
+            "casos_teste": test_builder,
+            "criterio_caso_vinculos": links_builder,
+            "evidencias": ev_builder,
+        }
     )
     new_exec_id, counts = clone_cycle(cycle_client, user_id=7, source_exec_id=1, new_title="Sprint Clonada", reset_execution=True)
     assert new_exec_id == 99
-    assert counts == {"criterios": 1, "casos_teste": 1}
+    assert counts == {"criterios": 1, "casos_teste": 1, "vinculos": 1}
+    assert any(
+        action == "insert" and payload == [{"exec_id": 99, "crit_id": "CA-001", "test_id": "CT-001"}]
+        for action, payload in links_builder.calls
+    )
     assert ev_builder.calls == []
 
     # Compensação caso a cópia de filhos falhe

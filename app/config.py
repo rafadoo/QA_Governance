@@ -9,6 +9,9 @@ STATUS_OPCOES = ["Pendente", "Em Execucao", "OK", "Falha", "Bloqueado", "N/A"]
 PRIORIDADE_OPCOES = ["Baixa", "Media", "Alta", "Critica"]
 BUG_STATUS_OPCOES = ["Novo", "Em Correção", "Validado", "Cancelado"]
 AMBIENTE_OPCOES = ["Desenvolvimento", "Homologação", "Produção"]
+CICLO_STATUS_OPCOES = ["Planejamento", "Em Andamento", "Concluído", "Arquivado"]
+BUG_OPEN_STATUSES = ("Novo", "Em Correção")
+BUG_CRITICAL_PRIORITIES = ("Critica", "Alta")
 
 CORES_GRAF = {
     "OK": "#4b4c6a",
@@ -17,6 +20,19 @@ CORES_GRAF = {
     "Bloqueado": "#5f365e",
     "Em Execucao": "#848dae",
     "N/A": "#9aa0a6",
+}
+
+CORES_BUG_PRIO = {
+    "Critica": "#780096",
+    "Alta": "#b83b5e",
+    "Media": "#f08a5d",
+    "Baixa": "#4b4c6a",
+    "Não Informada": "#9aa0a6",
+}
+
+CORES_BUG_INTEGRACAO = {
+    "Integrado": "#2e7d32",
+    "Nao Integrado": "#780096",
 }
 
 CRITERIOS_DB_FIELDS = (
