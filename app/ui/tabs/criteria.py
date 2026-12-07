@@ -23,6 +23,7 @@ from app.services.qa_logic import (
 from app.supabase_client import RepositoryError
 from app.ui.components.batch_importer import render_batch_import_section
 from app.ui.components.evidence_uploader import invalidate_cycle_pdf_cache
+from app.ui.components.state_sync import sync_widget_state
 
 
 def render_criteria_tab(
@@ -45,6 +46,7 @@ def render_criteria_tab(
         if st.button("➕ Novo Critério", use_container_width=True):
             try:
                 new_id = create_empty_criterion(client, exec_id)
+                invalidate_cycle_pdf_cache(exec_id)
                 st.session_state[flash_key] = f"Critério {new_id} criado!"
                 st.rerun()
             except RepositoryError as exc:
@@ -86,6 +88,7 @@ def render_criteria_tab(
                             responsavel=resp_val,
                             require_description=True,
                         )
+                        invalidate_cycle_pdf_cache(exec_id)
                         st.session_state[flash_key] = f"Critério {new_id} criado com sucesso!"
                         st.rerun()
                     except ValueError as exc:
@@ -116,14 +119,24 @@ def render_criteria_tab(
         total_crits = len(coverage_df)
         covered_count = int((coverage_df["Qtd_Casos"] > 0).sum()) if total_crits else 0
         uncovered_count = total_crits - covered_count
+        ready_count = int((coverage_df["Status_Cobertura"] == "OK").sum()) if total_crits else 0
+        risk_count = (
+            int(coverage_df["Status_Cobertura"].isin(["Falha", "Bloqueado"]).sum())
+            if total_crits
+            else 0
+        )
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Critérios Cobertos", f"{covered_count}/{total_crits}")
+        m2.metric("Sem Vínculo", uncovered_count)
+        m3.metric("Prontos (OK) / Em Risco", f"{ready_count} OK | {risk_count} Falha/Bloq.")
+        st.caption(
+            f"Cobertura do ciclo: {covered_count}/{total_crits} critérios vinculados "
+            f"({uncovered_count} sem vínculo)."
+        )
 
         with st.expander("🔗 Cobertura e Vínculos com Casos de Teste (N:N)", expanded=False):
-            c_cov1, c_cov2 = st.columns([2, 1])
-            c_cov1.caption(
-                f"Cobertura do ciclo: {covered_count}/{total_crits} critérios vinculados "
-                f"({uncovered_count} sem vínculo)."
-            )
-            only_unlinked = c_cov2.checkbox(
+            only_unlinked = st.checkbox(
                 "Somente sem vínculo",
                 key=f"crit_only_unlinked_{exec_id}",
             )
@@ -158,11 +171,16 @@ def render_criteria_tab(
                 if not all_test_options:
                     st.caption("Cadastre casos de teste na aba 'Execução' para criar vínculos.")
                 else:
+                    crit_links_key = f"crit_link_tests_{exec_id}_{selected_crit}"
+                    sync_widget_state(
+                        crit_links_key,
+                        list(current_linked_tests),
+                        tuple(sorted(current_linked_tests)),
+                    )
                     chosen_tests = st.multiselect(
                         "Casos de Teste Vinculados",
                         options=all_test_options,
-                        default=current_linked_tests,
-                        key=f"crit_link_tests_{exec_id}_{selected_crit}",
+                        key=crit_links_key,
                     )
                     if st.button(
                         "Salvar Vínculos do Critério",
@@ -202,7 +220,8 @@ def render_criteria_tab(
         try:
             save_criteria(client, exec_id, ed_c)
             invalidate_cycle_pdf_cache(exec_id)
-            st.success("Sincronizado!")
+            st.session_state[flash_key] = "Sincronizado!"
+            st.rerun()
         except ValueError as exc:
             st.warning(str(exc))
         except RepositoryError as exc:

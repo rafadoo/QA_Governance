@@ -84,6 +84,7 @@ def main() -> None:
             exec_id,
             ciclo_ativo,
             df_t,
+            available_cycles=st.session_state.get("available_cycles"),
             df_crits=df_c,
             links=links,
             evidences=evidences,

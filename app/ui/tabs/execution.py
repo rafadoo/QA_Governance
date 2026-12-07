@@ -27,6 +27,7 @@ from app.services.qa_logic import (
 from app.supabase_client import RepositoryError
 from app.ui.components.batch_importer import render_batch_import_section
 from app.ui.components.evidence_uploader import invalidate_cycle_pdf_cache, render_evidence_uploader
+from app.ui.components.state_sync import sync_widget_state
 
 
 def _navigate_to_evidences_tab(exec_id: int, test_id: str) -> None:
@@ -52,14 +53,18 @@ def render_execution_tab(
     st.subheader(f"Casos de Teste - {ciclo_ativo}")
 
     flash_key = f"flash_test_{exec_id}"
+    flash_warn_key = f"flash_test_warn_{exec_id}"
     if flash_msg := st.session_state.pop(flash_key, None):
         st.success(flash_msg)
+    if flash_warn := st.session_state.pop(flash_warn_key, None):
+        st.warning(flash_warn)
 
     col_fast, col_empty = st.columns([3, 1])
     with col_empty:
         if st.button("➕ Novo Caso de Teste", use_container_width=True):
             try:
                 new_id = create_empty_test(client, exec_id)
+                invalidate_cycle_pdf_cache(exec_id)
                 st.session_state[flash_key] = f"Caso de teste {new_id} criado!"
                 st.rerun()
             except RepositoryError as exc:
@@ -94,6 +99,7 @@ def render_execution_tab(
                             esperado=esperado_val,
                             require_title=True,
                         )
+                        invalidate_cycle_pdf_cache(exec_id)
                         st.session_state[flash_key] = f"Caso de teste {new_id} criado com sucesso!"
                         st.rerun()
                     except ValueError as exc:
@@ -138,6 +144,7 @@ def render_execution_tab(
                             dest_exec_id=dest_cycle[0],
                             reset_execution=reset_clone,
                         )
+                        invalidate_cycle_pdf_cache(dest_cycle[0])
                         joined_ids = ", ".join(created_ids)
                         st.session_state[flash_key] = (
                             f"Casos clonados para '{dest_cycle[1]}': {joined_ids}."
@@ -251,18 +258,21 @@ def render_execution_tab(
                 if cur_passos:
                     st.text(cur_passos)
 
-            status_idx = STATUS_OPCOES.index(cur_status) if cur_status in STATUS_OPCOES else 0
+            normalized_quick_status = cur_status if cur_status in STATUS_OPCOES else STATUS_OPCOES[0]
+            quick_status_key = f"quick_status_{exec_id}_{selected_quick_id}"
+            quick_obs_key = f"quick_obs_{exec_id}_{selected_quick_id}"
+            sync_widget_state(quick_status_key, normalized_quick_status, normalized_quick_status)
+            sync_widget_state(quick_obs_key, cur_obs, cur_obs)
+
             c_qs, c_qo = st.columns([1, 2])
             quick_status = c_qs.selectbox(
                 "Status do Caso",
                 options=STATUS_OPCOES,
-                index=status_idx,
-                key=f"quick_status_{exec_id}_{selected_quick_id}",
+                key=quick_status_key,
             )
             quick_obs = c_qo.text_area(
                 "Observação da Execução",
-                value=cur_obs,
-                key=f"quick_obs_{exec_id}_{selected_quick_id}",
+                key=quick_obs_key,
             )
             if st.button(
                 "Atualizar Status e Observação",
@@ -357,16 +367,21 @@ def render_execution_tab(
                     if not crits_df.empty and "ID" in crits_df.columns
                     else {}
                 )
+                quick_crits_key = f"quick_crits_{exec_id}_{selected_quick_id}"
+                sync_widget_state(
+                    quick_crits_key,
+                    list(current_linked_crits),
+                    tuple(sorted(current_linked_crits)),
+                )
                 selected_crits = st.multiselect(
                     "Critérios de Aceite Vinculados",
                     options=all_crit_options,
-                    default=current_linked_crits,
                     format_func=lambda cid: (
                         f"{cid} — {crit_desc_map[cid][:50]}"
                         if crit_desc_map.get(cid)
                         else cid
                     ),
-                    key=f"quick_crits_{exec_id}_{selected_quick_id}",
+                    key=quick_crits_key,
                 )
                 if st.button(
                     "Salvar Vínculos de Critérios",
@@ -423,6 +438,7 @@ def render_execution_tab(
                 key_prefix="exec_ev",
                 fixed_test_id=selected_quick_id,
                 button_label="Anexar Evidência ao Caso",
+                flash_key=flash_key,
             )
     elif not df_testes.empty:
         st.info("Nenhum caso de teste encontrado para os filtros selecionados.")
@@ -451,13 +467,14 @@ def render_execution_tab(
             )
             orphaned_test_ids = save_tests(client, exec_id, df_to_save)
             invalidate_cycle_pdf_cache(exec_id)
-            st.success("Sincronizado!")
+            st.session_state[flash_key] = "Sincronizado!"
             if orphaned_test_ids:
                 joined = ", ".join(orphaned_test_ids)
-                st.warning(
+                st.session_state[flash_warn_key] = (
                     f"Atenção: os seguintes IDs removidos ou renomeados ainda possuem "
                     f"evidências vinculadas no ciclo: {joined}."
                 )
+            st.rerun()
         except ValueError as exc:
             st.warning(str(exc))
         except RepositoryError as exc:

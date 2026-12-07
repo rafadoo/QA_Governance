@@ -30,8 +30,14 @@ def render_evidence_uploader(
     key_prefix: str,
     fixed_test_id: str | None = None,
     button_label: str = "Vincular ao Caso de Teste",
+    flash_key: str | None = None,
 ) -> str | None:
-    """Renderiza upload validado de evidência e retorna URL pública quando salvo."""
+    """Renderiza upload validado de evidência, invalida cache de PDF e recarrega ao salvar."""
+    local_flash_key = f"flash_ev_upload_{key_prefix}_{exec_id}"
+    if flash_key is None:
+        if flash_msg := st.session_state.pop(local_flash_key, None):
+            st.success(flash_msg)
+
     if not test_ids:
         st.info("Cadastre ao menos um caso de teste na aba 'Execução' para vincular evidências.")
         return None
@@ -56,7 +62,7 @@ def render_evidence_uploader(
             st.warning("Selecione uma imagem antes de vincular.")
             return None
         try:
-            public_url = upload_and_link_evidence(
+            upload_and_link_evidence(
                 client=client,
                 exec_id=exec_id,
                 test_id=target,
@@ -65,8 +71,9 @@ def render_evidence_uploader(
                 content_type=getattr(img, "type", None),
             )
             _invalidate_cycle_pdf_cache(exec_id)
-            st.success("Evidência salva no Storage!")
-            return public_url
+            target_flash_key = flash_key or local_flash_key
+            st.session_state[target_flash_key] = "Evidência salva no Storage!"
+            st.rerun()
         except ValueError as exc:
             st.warning(str(exc))
         except RepositoryError as exc:

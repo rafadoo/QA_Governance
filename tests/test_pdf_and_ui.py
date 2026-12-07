@@ -359,11 +359,13 @@ def test_sidebar_clone_cycle_and_execution_clone_tests_ui() -> None:
     at_ct = AppTest.from_function(_run_clone_tests)
     at_ct.run()
     assert not at_ct.exception
+    at_ct.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
     ms = next(m for m in at_ct.multiselect if "Clonar" in m.label)
     ms.select("CT-001")
     clone_tests_btn = next(b for b in at_ct.button if "Clonar Selecionados" in b.label)
     clone_tests_btn.click().run()
     assert not at_ct.exception
+    assert "pdf_final" not in at_ct.session_state
     assert any("CT-002" in msg.value for msg in at_ct.success)
 
 
@@ -687,5 +689,337 @@ def test_evidences_tab_contextual_navigation_and_resilient_legacy_handling() -> 
     ev_status_sb.select("Falha").run()
     assert not at.exception
     assert any("Exibindo 1 de 2 evidência(s)" in cap.value for cap in at.caption)
+
+
+def test_state_sync_helper_updates_only_on_server_signature_change() -> None:
+    def _run_sync():
+        import streamlit as st
+        from app.ui.components.state_sync import sync_widget_state
+
+        server_links = st.session_state.setdefault("server_links", ["CT-001"])
+        sync_widget_state("sync_ms", server_links, tuple(sorted(server_links)))
+        chosen = st.multiselect("Casos", ["CT-001", "CT-002", "CT-003"], key="sync_ms")
+
+        server_status = st.session_state.setdefault("server_status", "Pendente")
+        sync_widget_state("sync_sb", server_status, server_status)
+        status = st.selectbox("Status", ["Pendente", "OK", "Falha"], key="sync_sb")
+
+        server_obs = st.session_state.setdefault("server_obs", "")
+        sync_widget_state("sync_ta", server_obs, server_obs)
+        obs = st.text_area("Obs", key="sync_ta")
+
+        st.caption(f"STATE={chosen}|{status}|{obs}")
+        if st.button("Simular Atualização Externa"):
+            st.session_state["server_links"] = ["CT-001", "CT-002"]
+            st.session_state["server_status"] = "Falha"
+            st.session_state["server_obs"] = "Atualizado na grade"
+            st.rerun()
+
+    at = AppTest.from_function(_run_sync)
+    at.run()
+    assert not at.exception
+    assert any("STATE=['CT-001']|Pendente|" in cap.value for cap in at.caption)
+
+    # Edição local sem mudança no servidor deve ser preservada entre reruns
+    at.multiselect[0].select("CT-003").run()
+    assert not at.exception
+    assert any("STATE=['CT-001', 'CT-003']|Pendente|" in cap.value for cap in at.caption)
+
+    # Quando o dado persistido no servidor muda, o estado do widget sincroniza imediatamente
+    at.button[0].click().run()
+    assert not at.exception
+    assert any("STATE=['CT-001', 'CT-002']|Falha|Atualizado na grade" in cap.value for cap in at.caption)
+
+
+def test_evidence_uploader_reruns_invalidates_pdf_and_refreshes_listing() -> None:
+    def _run_uploader():
+        from unittest.mock import MagicMock
+        import streamlit as st
+        from app.ui.components.evidence_uploader import render_evidence_uploader
+
+        persisted_evs = st.session_state.setdefault("persisted_evs", [])
+        if not st.session_state.get("_seeded_pdf_up"):
+            st.session_state["_seeded_pdf_up"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        def _insert(payload):
+            persisted_evs.append(payload)
+            tbl = MagicMock()
+            tbl.execute.return_value = MagicMock(data=[payload])
+            return tbl
+
+        client = MagicMock()
+        bucket = client.storage.from_.return_value
+        bucket.upload.return_value = None
+        bucket.get_public_url.return_value = "https://cdn.test/1/CT-001_tela.png"
+        client.table.return_value.insert.side_effect = _insert
+
+        st.caption(f"EV_COUNT={len(persisted_evs)}")
+        render_evidence_uploader(
+            client=client,
+            exec_id=1,
+            test_ids=["CT-001"],
+            key_prefix="test_up",
+        )
+
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10), color=(0, 128, 255)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    at = AppTest.from_function(_run_uploader)
+    at.run()
+    assert not at.exception
+    assert any("EV_COUNT=0" in cap.value for cap in at.caption)
+
+    at.file_uploader[0].upload("tela.png", png_bytes, "image/png").run()
+    submit_btn = next(b for b in at.button if b.label == "Vincular ao Caso de Teste")
+    submit_btn.click().run()
+
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+    assert any("Evidência salva no Storage!" in s.value for s in at.success)
+    assert any("EV_COUNT=1" in cap.value for cap in at.caption)
+
+
+def test_cross_tab_multiselect_sync_grid_rerun_and_pdf_invalidation() -> None:
+    def _run_cross_tab():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        import streamlit as st
+        from app.ui.tabs.criteria import render_criteria_tab
+        from app.ui.tabs.execution import render_execution_tab
+
+        links_store = st.session_state.setdefault(
+            "shared_links",
+            [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}],
+        )
+        df_c_store = st.session_state.setdefault(
+            "shared_df_c",
+            pd.DataFrame(
+                [
+                    {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"},
+                    {"ID": "CA-002", "Funcionalidade": "Pix", "Descricao": "Transferência", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "Pendente"},
+                ]
+            ),
+        )
+        df_t_store = st.session_state.setdefault(
+            "shared_df_t",
+            pd.DataFrame(
+                [
+                    {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login válido", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+                    {"ID": "CT-002", "Funcionalidade": "Pix", "Titulo": "Pix válido", "Passos": "", "Esperado": "", "Status": "Pendente", "Observacao": ""},
+                ]
+            ),
+        )
+        if not st.session_state.get("_seeded_pdf_cross"):
+            st.session_state["_seeded_pdf_cross"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        def _table(name: str):
+            tbl = MagicMock()
+            if name == "criterio_caso_vinculos":
+                state = {"owner": None, "val": None, "targets": None}
+
+                def _eq(col, val):
+                    if col in {"crit_id", "test_id"}:
+                        state["owner"] = col
+                        state["val"] = val
+                    return tbl
+
+                def _in(col, vals):
+                    state["targets"] = set(vals)
+                    return tbl
+
+                def _insert(payload):
+                    for row in payload:
+                        if not any(
+                            r["crit_id"] == row["crit_id"] and r["test_id"] == row["test_id"]
+                            for r in links_store
+                        ):
+                            links_store.append(dict(row))
+                    return tbl
+
+                def _delete():
+                    state["deleting"] = True
+                    return tbl
+
+                def _select(field):
+                    state["select"] = field
+                    return tbl
+
+                def _execute():
+                    if state.get("deleting") and state.get("targets"):
+                        other = "test_id" if state["owner"] == "crit_id" else "crit_id"
+                        links_store[:] = [
+                            r for r in links_store
+                            if not (r[state["owner"]] == state["val"] and r[other] in state["targets"])
+                        ]
+                        return MagicMock(data=[])
+                    if state.get("owner") == "crit_id":
+                        return MagicMock(data=[{"test_id": r["test_id"]} for r in links_store if r["crit_id"] == state["val"]])
+                    if state.get("owner") == "test_id":
+                        return MagicMock(data=[{"crit_id": r["crit_id"]} for r in links_store if r["test_id"] == state["val"]])
+                    return MagicMock(data=list(links_store))
+
+                tbl.select.side_effect = _select
+                tbl.eq.side_effect = _eq
+                tbl.in_.side_effect = _in
+                tbl.insert.side_effect = _insert
+                tbl.delete.side_effect = _delete
+                tbl.execute.side_effect = _execute
+            elif name == "criterios":
+                tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+                    data=[{"crit_id": cid} for cid in df_c_store["ID"].tolist()]
+                )
+                tbl.insert.return_value.execute.return_value = MagicMock(data=[])
+            elif name == "casos_teste":
+                tbl.select.return_value.eq.return_value.execute.return_value = MagicMock(
+                    data=[{"test_id": tid} for tid in df_t_store["ID"].tolist()]
+                )
+                tbl.insert.return_value.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client = MagicMock()
+        client.table.side_effect = _table
+
+        tabs = st.tabs(["Critérios", "Execução"], key="main_tabs", on_change="rerun")
+        with tabs[0]:
+            render_criteria_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_crits=df_c_store, df_testes=df_t_store, links=links_store)
+        with tabs[1]:
+            render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t_store, df_crits=df_c_store, links=links_store)
+
+        if st.button("Simular Edição Externa CT-002"):
+            st.session_state["shared_df_t"].loc[
+                st.session_state["shared_df_t"]["ID"] == "CT-002", ["Status", "Observacao"]
+            ] = ["Falha", "Atualizado externamente"]
+            st.rerun()
+
+    at = AppTest.from_function(_run_cross_tab)
+    at.run()
+    assert not at.exception
+    # Garante que CT-002 já renderizou seu quick_crits/quick_status/quick_obs antes da alteração na aba Critérios
+    quick_sb = next(sb for sb in at.selectbox if sb.label == "Caso de Teste em Execução")
+    quick_sb.select("CT-002").run()
+    assert not at.exception
+    ms_exec = next(ms for ms in at.multiselect if ms.label == "Critérios de Aceite Vinculados")
+    assert ms_exec.value == []
+
+    # Na aba Critérios, vincula CT-002 ao critério CA-001 e salva
+    ms_crit = next(ms for ms in at.multiselect if ms.label == "Casos de Teste Vinculados")
+    ms_crit.select("CT-002")
+    save_crit_btn = next(b for b in at.button if b.label == "Salvar Vínculos do Critério")
+    save_crit_btn.click().run()
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+
+    # Multiselect de Execução Rápida de CT-002 deve refletir imediatamente CA-001
+    ms_exec_after = next(ms for ms in at.multiselect if ms.label == "Critérios de Aceite Vinculados")
+    assert ms_exec_after.value == ["CA-001"]
+
+    # Criação vazia em Critérios invalida pdf_final
+    at.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-seeded"}
+    new_crit_btn = next(b for b in at.button if b.label == "➕ Novo Critério")
+    new_crit_btn.click().run()
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+
+    # Salvamento da grade de Critérios e Execução executa rerun com flash e invalida pdf_final
+    at.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-seeded"}
+    save_c_btn = next(b for b in at.button if b.label == "Salvar Critérios")
+    save_c_btn.click().run()
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+    assert any("Sincronizado!" in s.value for s in at.success)
+
+    at.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-seeded"}
+    save_t_btn = next(b for b in at.button if b.label == "Salvar Execução")
+    save_t_btn.click().run()
+    assert not at.exception
+    assert "pdf_final" not in at.session_state
+    assert any("Sincronizado!" in s.value for s in at.success)
+
+    # Atualização externa de CT-002 sincroniza quick_status e quick_obs imediatamente
+    sim_btn = next(b for b in at.button if b.label == "Simular Edição Externa CT-002")
+    sim_btn.click().run()
+    assert not at.exception
+    quick_status_sb = next(sb for sb in at.selectbox if sb.label == "Status do Caso")
+    quick_obs_ta = next(ta for ta in at.text_area if ta.label == "Observação da Execução")
+    assert quick_status_sb.value == "Falha"
+    assert quick_obs_ta.value == "Atualizado externamente"
+
+
+def test_evidences_tab_upload_refresh_and_clean_download_filename() -> None:
+    def _run_evidences_upload():
+        import io
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from PIL import Image
+        import streamlit as st
+        from app.ui.tabs.evidences import render_evidences_tab
+
+        buf = io.BytesIO()
+        Image.new("RGB", (12, 12), color=(10, 20, 30)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        evs_store = st.session_state.setdefault(
+            "evs_store",
+            [{"id": 42, "exec_id": 1, "test_id": "CT-002", "caminho": "https://cdn.test/1/CT-002_ok.png", "data": "2026-12-06"}],
+        )
+
+        def _fake_http_get(url: str, timeout: int = 10):
+            resp = MagicMock()
+            resp.content = png_bytes
+            resp.headers = {"Content-Type": "image/png"}
+            resp.raise_for_status.return_value = None
+            return resp
+
+        def _insert(payload):
+            evs_store.append({"id": len(evs_store) + 50, **payload})
+            tbl = MagicMock()
+            tbl.execute.return_value = MagicMock(data=[payload])
+            return tbl
+
+        client = MagicMock()
+        bucket = client.storage.from_.return_value
+        bucket.upload.return_value = None
+        bucket.get_public_url.return_value = "https://cdn.test/1/CT-001_novo.png"
+        client.table.return_value.insert.side_effect = _insert
+
+        df_t = pd.DataFrame(
+            [
+                {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+                {"ID": "CT-002", "Funcionalidade": "Pix", "Titulo": "Pix", "Passos": "", "Esperado": "", "Status": "Falha", "Observacao": ""},
+            ]
+        )
+        render_evidences_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, evidences=evs_store, http_get=_fake_http_get)
+
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (12, 12), color=(10, 20, 30)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    at = AppTest.from_function(_run_evidences_upload)
+    at.run()
+    assert not at.exception
+    assert any("Exibindo 1 de 1 evidência(s)" in cap.value for cap in at.caption)
+    # Chave estável baseada no id do registro (ev_tab_dl_1_42) e rótulo válido
+    assert at.download_button[0].proto.label == "Baixar Evidência"
+    assert "ev_tab_dl_1_42" in at.download_button[0].proto.id
+
+    # Envia nova evidência pela própria aba Evidências -> recarrega e exibe 2 de 2 imediatamente
+    at.file_uploader[0].upload("novo.png", png_bytes, "image/png").run()
+    save_ev_btn = next(b for b in at.button if b.label == "Salvar Nova Evidência")
+    save_ev_btn.click().run()
+    assert not at.exception
+    assert any("Evidência salva no Storage!" in s.value for s in at.success)
+    assert any("Exibindo 2 de 2 evidência(s)" in cap.value for cap in at.caption)
+
+
+
 
 

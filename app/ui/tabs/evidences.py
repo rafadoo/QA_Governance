@@ -41,6 +41,10 @@ def render_evidences_tab(
     """Renderiza consulta contextual e visualização ampliada segura das evidências do ciclo."""
     st.subheader(f"Consulta de Evidências - {ciclo_ativo}")
 
+    flash_key = f"flash_ev_{exec_id}"
+    if flash_msg := st.session_state.pop(flash_key, None):
+        st.success(flash_msg)
+
     evs_list = evidences if evidences is not None else []
     test_meta = _build_test_metadata(df_testes)
 
@@ -105,6 +109,7 @@ def render_evidences_tab(
             key_prefix="ev_tab",
             fixed_test_id=fixed_target,
             button_label="Salvar Nova Evidência",
+            flash_key=flash_key,
         )
 
     if not filtered_evidences:
@@ -132,12 +137,14 @@ def render_evidences_tab(
             try:
                 img_bytes, canonical_mime = fetch_evidence_image_bytes(url, http_get=http_get)
                 st.image(img_bytes, caption=f"{tid} — {filename}", use_container_width=True)
+                dl_filename = filename if filename.startswith(f"{tid}_") else f"{tid}_{filename}"
+                ev_key_id = ev.get("id") if ev.get("id") is not None else idx
                 st.download_button(
                     "Baixar Evidência",
                     data=img_bytes,
-                    file_name=f"{tid}_{filename}",
+                    file_name=dl_filename,
                     mime=canonical_mime,
-                    key=f"ev_tab_dl_{exec_id}_{idx}",
+                    key=f"ev_tab_dl_{exec_id}_{ev_key_id}",
                 )
             except Exception as exc:
                 st.warning(
