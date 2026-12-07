@@ -13,7 +13,12 @@ from app.repositories.auth_repo import authenticate_user
 from app.repositories.bugs_repo import create_bug, fetch_bugs, update_bugs
 from app.repositories.criteria_repo import create_criterion, import_criteria_batch, save_criteria
 from app.repositories.cycles_repo import clone_cycle, create_cycle, list_cycles
-from app.repositories.evidence_repo import upload_and_link_evidence
+from app.repositories.evidence_repo import (
+    fetch_evidence_image_bytes,
+    fetch_evidences,
+    upload_and_link_evidence,
+)
+from app.repositories.links_repo import fetch_links, sync_links_for_criterion, sync_links_for_test
 from app.repositories.tests_repo import (
     clone_tests,
     create_test,
@@ -341,3 +346,76 @@ def test_update_test_execution_updates_single_row_without_deletes(make_fake_supa
     assert ("update", {"status": "Falha", "observacao": "Erro HTTP 500"}) in test_builder.calls
     assert ("eq", ("exec_id", 5)) in test_builder.calls
     assert ("eq", ("test_id", "CT-002")) in test_builder.calls
+
+
+def test_links_repo_fetch_sync_idempotency_and_missing_table_error(make_fake_supabase) -> None:
+    links_builder = FakeQueryBuilder(
+        data=[
+            {"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"},
+            {"exec_id": 1, "crit_id": "CA-002", "test_id": "CT-001"},
+        ]
+    )
+    client = make_fake_supabase({"criterio_caso_vinculos": links_builder})
+
+    rows = fetch_links(client, exec_id=1)
+    assert len(rows) == 2
+
+    # Sincroniza critérios para CT-001: mantém CA-002, remove CA-001 e adiciona CA-003
+    res_test = sync_links_for_test(client, exec_id=1, test_id="CT-001", crit_ids=["CA-002", "CA-003", "CA-003"])
+    assert res_test == {"added": 1, "removed": 1}
+    assert ("insert", [{"exec_id": 1, "test_id": "CT-001", "crit_id": "CA-003"}]) in links_builder.calls
+    assert ("in_", ("crit_id", ["CA-001"])) in links_builder.calls
+
+    # Sincroniza casos para CA-001 quando já igual (idempotente -> nenhuma escrita)
+    crit_builder = FakeQueryBuilder(data=[{"test_id": "CT-001"}])
+    client_noop = make_fake_supabase({"criterio_caso_vinculos": crit_builder})
+    res_crit = sync_links_for_criterion(client_noop, exec_id=1, crit_id="CA-001", test_ids=["CT-001"])
+    assert res_crit == {"added": 0, "removed": 0}
+    assert all(action not in {"insert", "delete"} for action, _ in crit_builder.calls)
+
+    with pytest.raises(ValueError, match="ID do Critério"):
+        sync_links_for_criterion(client_noop, exec_id=1, crit_id=" ", test_ids=[])
+
+    missing_builder = FakeQueryBuilder(error=RuntimeError("PGRST205: Could not find the table 'public.criterio_caso_vinculos'"))
+    missing_client = make_fake_supabase({"criterio_caso_vinculos": missing_builder})
+    with pytest.raises(RepositoryError, match="migrations/001_criterio_caso_vinculos.sql"):
+        fetch_links(missing_client, exec_id=1)
+
+
+def test_fetch_evidences_and_fetch_evidence_image_bytes(make_fake_supabase) -> None:
+    ev_builder = FakeQueryBuilder(
+        data=[{"id": 1, "exec_id": 2, "test_id": "CT-001", "caminho": "https://cdn.test/2/CT-001_ok.png", "data": "2026-12-06"}]
+    )
+    client = make_fake_supabase({"evidencias": ev_builder})
+    rows = fetch_evidences(client, exec_id=2)
+    assert rows[0]["data"] == "2026-12-06"
+
+    png_bytes = _make_png_bytes()
+
+    def _fake_get(url: str, timeout: int = 10):
+        resp = MagicMock()
+        if "ok.png" in url:
+            resp.content = png_bytes
+            resp.headers = {"Content-Type": "image/png"}
+            resp.raise_for_status.return_value = None
+            return resp
+        if "corrupt.png" in url:
+            resp.content = b"<html>fake</html>"
+            resp.headers = {"Content-Type": "image/png"}
+            resp.raise_for_status.return_value = None
+            return resp
+        resp.raise_for_status.side_effect = RuntimeError("404")
+        return resp
+
+    raw, mime = fetch_evidence_image_bytes("https://cdn.test/2/CT-001_ok.png", http_get=_fake_get)
+    assert raw == png_bytes
+    assert mime == "image/png"
+
+    with pytest.raises(ValueError, match="URL de evidência inválida"):
+        fetch_evidence_image_bytes("file:///etc/passwd", http_get=_fake_get)
+
+    with pytest.raises(ValueError, match="inválido"):
+        fetch_evidence_image_bytes("https://cdn.test/2/corrupt.png", http_get=_fake_get)
+
+    with pytest.raises(RuntimeError, match="404"):
+        fetch_evidence_image_bytes("https://cdn.test/2/missing.png", http_get=_fake_get)

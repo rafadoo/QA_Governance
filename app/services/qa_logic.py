@@ -395,8 +395,10 @@ def filter_tests_df(
     modulo: str = "Todos",
     status: str = "Todos",
     search_text: str = "",
+    only_unlinked: bool = False,
+    linked_test_ids: Iterable[Any] | None = None,
 ) -> pd.DataFrame:
-    """Filtra casos de teste por módulo, status e busca textual sem alterar o DataFrame original."""
+    """Filtra casos de teste por módulo, status, busca textual e ausência de vínculo."""
     if df_testes is None:
         return pd.DataFrame(columns=list(TESTES_COLUMNS))
     if df_testes.empty:
@@ -414,6 +416,15 @@ def filter_tests_df(
         mask_status = filtered["Status"].apply(lambda v: clean_trimmed(v) == clean_status)
         filtered = filtered[mask_status]
 
+    if only_unlinked and "ID" in filtered.columns:
+        linked_set = {
+            clean_trimmed(item)
+            for item in (linked_test_ids if linked_test_ids is not None else ())
+            if clean_trimmed(item)
+        }
+        mask_unlinked = filtered["ID"].apply(lambda v: clean_trimmed(v) not in linked_set)
+        filtered = filtered[mask_unlinked]
+
     query = clean_trimmed(search_text).lower()
     if query:
         searchable_cols = [
@@ -429,6 +440,103 @@ def filter_tests_df(
             filtered = filtered[mask_text]
 
     return filtered.reset_index(drop=True)
+
+
+def diff_link_targets(
+    existing_targets: Iterable[Any],
+    desired_targets: Iterable[Any],
+) -> tuple[list[str], list[str]]:
+    """Calcula alvos a inserir e remover preservando ordem e unicidade."""
+    existing_list = list(
+        dict.fromkeys(clean_trimmed(item) for item in existing_targets if clean_trimmed(item))
+    )
+    desired_list = list(
+        dict.fromkeys(clean_trimmed(item) for item in desired_targets if clean_trimmed(item))
+    )
+    existing_set = set(existing_list)
+    desired_set = set(desired_list)
+
+    to_add = [item for item in desired_list if item not in existing_set]
+    to_remove = [item for item in existing_list if item not in desired_set]
+    return to_add, to_remove
+
+
+def compute_criteria_coverage_status(statuses: Sequence[Any]) -> str:
+    """Consolida o status de cobertura de um critério a partir dos casos vinculados."""
+    normalized = [clean_trimmed(status, "Pendente") for status in statuses]
+    if not normalized:
+        return "Sem Vínculo"
+    for priority_status in ("Falha", "Bloqueado", "Em Execucao", "Pendente"):
+        if priority_status in normalized:
+            return priority_status
+    if all(status == "N/A" for status in normalized):
+        return "N/A"
+    return "OK"
+
+
+def filter_unlinked_criteria(
+    df_crits: pd.DataFrame | None,
+    links: Sequence[Mapping[str, Any]],
+) -> pd.DataFrame:
+    """Retorna apenas os critérios de aceite sem nenhum caso de teste vinculado."""
+    if df_crits is None:
+        return pd.DataFrame(columns=["ID", "Funcionalidade", "Descricao", "Tipo", "Prioridade", "Responsavel", "Status"])
+    if df_crits.empty or "ID" not in df_crits.columns:
+        return df_crits.copy()
+
+    linked_crits = {
+        clean_trimmed(row.get("crit_id"))
+        for row in links
+        if clean_trimmed(row.get("crit_id"))
+    }
+    mask = df_crits["ID"].apply(lambda v: clean_trimmed(v) not in linked_crits)
+    return df_crits[mask].reset_index(drop=True)
+
+
+def build_criteria_coverage_df(
+    df_crits: pd.DataFrame | None,
+    df_testes: pd.DataFrame | None,
+    links: Sequence[Mapping[str, Any]],
+) -> pd.DataFrame:
+    """Calcula visão de cobertura (qtd casos, IDs vinculados e status consolidado) por critério."""
+    columns = ["ID", "Funcionalidade", "Descricao", "Qtd_Casos", "Casos_Vinculados", "Status_Cobertura"]
+    if df_crits is None or df_crits.empty:
+        return pd.DataFrame(columns=columns)
+
+    test_status_by_id: dict[str, str] = {}
+    if df_testes is not None and not df_testes.empty and "ID" in df_testes.columns:
+        for _, trow in df_testes.iterrows():
+            tid = clean_trimmed(trow.get("ID"))
+            if tid:
+                test_status_by_id[tid] = clean_trimmed(trow.get("Status"), "Pendente")
+
+    tests_by_crit: dict[str, list[str]] = {}
+    for link in links:
+        cid = clean_trimmed(link.get("crit_id"))
+        tid = clean_trimmed(link.get("test_id"))
+        if not cid or not tid:
+            continue
+        bucket = tests_by_crit.setdefault(cid, [])
+        if tid not in bucket:
+            bucket.append(tid)
+
+    rows: list[dict[str, Any]] = []
+    for _, crow in df_crits.iterrows():
+        cid = clean_trimmed(crow.get("ID"))
+        linked_tids = sorted(tests_by_crit.get(cid, []))
+        statuses = [test_status_by_id.get(tid, "Pendente") for tid in linked_tids]
+        rows.append(
+            {
+                "ID": cid,
+                "Funcionalidade": clean_text(crow.get("Funcionalidade"), ""),
+                "Descricao": clean_text(crow.get("Descricao"), ""),
+                "Qtd_Casos": len(linked_tids),
+                "Casos_Vinculados": ", ".join(linked_tids) if linked_tids else "-",
+                "Status_Cobertura": compute_criteria_coverage_status(statuses),
+            }
+        )
+
+    return pd.DataFrame(rows, columns=columns)
 
 
 def merge_filtered_test_edits(

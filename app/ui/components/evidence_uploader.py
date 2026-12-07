@@ -12,10 +12,14 @@ from app.repositories.evidence_repo import upload_and_link_evidence
 from app.supabase_client import RepositoryError
 
 
-def _invalidate_cycle_pdf_cache(exec_id: int) -> None:
+def invalidate_cycle_pdf_cache(exec_id: int) -> None:
+    """Invalida o relatório PDF em cache caso pertença ao ciclo ativo."""
     cached_pdf = st.session_state.get("pdf_final")
     if isinstance(cached_pdf, dict) and cached_pdf.get("exec_id") == exec_id:
         st.session_state.pop("pdf_final", None)
+
+
+_invalidate_cycle_pdf_cache = invalidate_cycle_pdf_cache
 
 
 def render_evidence_uploader(

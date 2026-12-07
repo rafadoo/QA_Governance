@@ -3,6 +3,7 @@ venv/
 .venv/
 env/
 ENV/
+migrations/
 
 # Segredos, credenciais e configurações sensíveis
 .streamlit/secrets.toml

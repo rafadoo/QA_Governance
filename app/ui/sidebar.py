@@ -19,6 +19,7 @@ def render_sidebar(client: Client, user: dict[str, Any]) -> tuple[int | None, st
             st.session_state["user"] = None
             st.session_state.pop("pdf_final", None)
             st.session_state.pop("available_cycles", None)
+            st.session_state.pop("evidence_view_context", None)
             st.rerun()
 
         if flash_cycle := st.session_state.pop("flash_sidebar_cycle", None):
@@ -105,5 +106,8 @@ def render_sidebar(client: Client, user: dict[str, Any]) -> tuple[int | None, st
         cached_pdf = st.session_state.get("pdf_final")
         if isinstance(cached_pdf, dict) and cached_pdf.get("exec_id") != exec_id:
             st.session_state.pop("pdf_final", None)
+        cached_ev_ctx = st.session_state.get("evidence_view_context")
+        if isinstance(cached_ev_ctx, dict) and cached_ev_ctx.get("exec_id") != exec_id:
+            st.session_state.pop("evidence_view_context", None)
 
         return exec_id, ciclo_titulo

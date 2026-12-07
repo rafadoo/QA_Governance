@@ -478,3 +478,214 @@ def test_execution_tab_filters_quick_execution_bug_shortcut_and_evidence_uploade
     )
 
 
+def test_traceability_ui_in_criteria_and_execution_tabs() -> None:
+    def _run_criteria_traceability():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        import streamlit as st
+        from app.ui.tabs.criteria import render_criteria_tab
+
+        calls_log = st.session_state.setdefault("crit_calls", [])
+        if not st.session_state.get("_seeded_pdf_crit"):
+            st.session_state["_seeded_pdf_crit"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        client = MagicMock()
+
+        def _table(name: str):
+            tbl = MagicMock()
+
+            def _insert(payload):
+                calls_log.append((f"{name}.insert", payload))
+                return tbl
+
+            tbl.select.return_value = tbl
+            tbl.eq.return_value = tbl
+            tbl.insert.side_effect = _insert
+            tbl.delete.return_value = tbl
+            tbl.in_.return_value = tbl
+            tbl.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client.table.side_effect = _table
+
+        df_c = pd.DataFrame(
+            [
+                {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"},
+                {"ID": "CA-002", "Funcionalidade": "Pix", "Descricao": "Transferência", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "Pendente"},
+            ]
+        )
+        df_t = pd.DataFrame(
+            [
+                {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login válido", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+                {"ID": "CT-002", "Funcionalidade": "Pix", "Titulo": "Pix inválido", "Passos": "", "Esperado": "", "Status": "Falha", "Observacao": ""},
+            ]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        render_criteria_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_crits=df_c, df_testes=df_t, links=links)
+
+    at_c = AppTest.from_function(_run_criteria_traceability)
+    at_c.run()
+    assert not at_c.exception
+    assert any("1/2 critérios vinculados" in cap.value for cap in at_c.caption)
+
+    # Filtra somente critérios sem vínculo -> mostra apenas CA-002 na grade de cobertura
+    chk_crit = next(cb for cb in at_c.checkbox if cb.label == "Somente sem vínculo")
+    chk_crit.check().run()
+    assert not at_c.exception
+    assert at_c.dataframe[0].value["ID"].tolist() == ["CA-002"]
+
+    # Associa CT-002 ao critério CA-001 e valida invalidação do PDF
+    ms_tests = next(ms for ms in at_c.multiselect if ms.label == "Casos de Teste Vinculados")
+    ms_tests.select("CT-002")
+    save_crit_links = next(btn for btn in at_c.button if btn.label == "Salvar Vínculos do Critério")
+    save_crit_links.click().run()
+    assert not at_c.exception
+    assert "pdf_final" not in at_c.session_state
+    assert any("Vínculos de CA-001 atualizados" in s.value for s in at_c.success)
+
+    def _run_execution_traceability():
+        from unittest.mock import MagicMock
+        import pandas as pd
+        import streamlit as st
+        from app.ui.tabs.execution import render_execution_tab
+
+        calls_log = st.session_state.setdefault("exec_link_calls", [])
+        if not st.session_state.get("_seeded_pdf_exec"):
+            st.session_state["_seeded_pdf_exec"] = True
+            st.session_state["pdf_final"] = {"exec_id": 1, "bytes": b"%PDF-old"}
+
+        client = MagicMock()
+
+        def _table(name: str):
+            tbl = MagicMock()
+
+            def _insert(payload):
+                calls_log.append((f"{name}.insert", payload))
+                return tbl
+
+            tbl.select.return_value = tbl
+            tbl.eq.return_value = tbl
+            tbl.insert.side_effect = _insert
+            tbl.delete.return_value = tbl
+            tbl.in_.return_value = tbl
+            tbl.execute.return_value = MagicMock(data=[])
+            return tbl
+
+        client.table.side_effect = _table
+
+        df_c = pd.DataFrame(
+            [
+                {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"},
+                {"ID": "CA-002", "Funcionalidade": "Pix", "Descricao": "Pix", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "Pendente"},
+            ]
+        )
+        df_t = pd.DataFrame(
+            [
+                {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login válido", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+                {"ID": "CT-002", "Funcionalidade": "Pix", "Titulo": "Pix sem vínculo", "Passos": "", "Esperado": "", "Status": "Pendente", "Observacao": ""},
+            ]
+        )
+        links = [{"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"}]
+        evs = [{"id": 10, "exec_id": 1, "test_id": "CT-002", "caminho": "https://cdn.test/1/CT-002_erro.png", "data": "2026-12-06"}]
+        render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, df_crits=df_c, links=links, evidences=evs)
+
+    at_e = AppTest.from_function(_run_execution_traceability)
+    at_e.run()
+    assert not at_e.exception
+
+    # Filtro "Somente sem critério vinculado" isola CT-002
+    chk_exec = next(cb for cb in at_e.checkbox if cb.label == "Somente sem critério vinculado")
+    chk_exec.check().run()
+    assert not at_e.exception
+    assert any("Exibindo 1 de 2 casos" in cap.value for cap in at_e.caption)
+    assert any("CT-002_erro.png" in cap.value for cap in at_e.caption)
+
+    # Associa múltiplos critérios (CA-001 e CA-002) a CT-002 na Execução Rápida
+    ms_crits = next(ms for ms in at_e.multiselect if ms.label == "Critérios de Aceite Vinculados")
+    ms_crits.select("CA-001").select("CA-002")
+    save_exec_links = next(btn for btn in at_e.button if btn.label == "Salvar Vínculos de Critérios")
+    save_exec_links.click().run()
+    assert not at_e.exception
+    assert "pdf_final" not in at_e.session_state
+    assert any("Vínculos do caso CT-002 atualizados" in s.value for s in at_e.success)
+
+
+def test_evidences_tab_contextual_navigation_and_resilient_legacy_handling() -> None:
+    def _run_navigation_and_evidences():
+        import io
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from PIL import Image
+        import streamlit as st
+        from app.ui.tabs.evidences import render_evidences_tab
+        from app.ui.tabs.execution import render_execution_tab
+
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), color=(75, 76, 106)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        def _fake_http_get(url: str, timeout: int = 10):
+            resp = MagicMock()
+            if "ok.png" in url:
+                resp.content = png_bytes
+                resp.headers = {"Content-Type": "image/png"}
+                resp.raise_for_status.return_value = None
+                return resp
+            resp.content = b"<html>corrompido</html>"
+            resp.headers = {"Content-Type": "image/png"}
+            resp.raise_for_status.return_value = None
+            return resp
+
+        client = MagicMock()
+        df_t = pd.DataFrame(
+            [
+                {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "Login", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+                {"ID": "CT-002", "Funcionalidade": "Pix", "Titulo": "Transferência", "Passos": "", "Esperado": "", "Status": "Falha", "Observacao": ""},
+            ]
+        )
+        evs = [
+            {"id": 1, "exec_id": 1, "test_id": "CT-001", "caminho": "https://cdn.test/1/CT-001_legacy_bad.png", "data": "2026-12-01"},
+            {"id": 2, "exec_id": 1, "test_id": "CT-002", "caminho": "https://cdn.test/1/CT-002_ok.png", "data": "2026-12-06"},
+        ]
+
+        tabs = st.tabs(["Execução", "Evidências"], key="main_tabs", on_change="rerun")
+        with tabs[0]:
+            render_execution_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, evidences=evs)
+        with tabs[1]:
+            render_evidences_tab(client, exec_id=1, ciclo_ativo="Sprint 1", df_testes=df_t, evidences=evs, http_get=_fake_http_get)
+
+    at = AppTest.from_function(_run_navigation_and_evidences)
+    at.run()
+    assert not at.exception
+
+    # Seleciona CT-002 na Execução Rápida e aciona abertura na aba Evidências
+    quick_sb = next(sb for sb in at.selectbox if sb.label == "Caso de Teste em Execução")
+    quick_sb.select("CT-002").run()
+    assert not at.exception
+
+    open_ev_btn = next(btn for btn in at.button if btn.label == "🔍 Abrir na Aba Evidências")
+    open_ev_btn.click().run()
+    assert not at.exception
+    assert at.session_state["main_tabs"] == "Evidências"
+
+    # Aba Evidências preserva CT-002 filtrado (1 de 2 evidências) e exibe imagem + download válido
+    ev_case_sb = next(sb for sb in at.selectbox if sb.label == "Filtrar por Caso de Teste")
+    assert ev_case_sb.value == "CT-002"
+    assert any("Exibindo 1 de 2 evidência(s)" in cap.value for cap in at.caption)
+    assert len(at.image) == 1
+    assert any("Baixar Evidência" in btn.label for btn in at.download_button)
+
+    # Ao ampliar para "Todos", o anexo legado inválido CT-001 gera warning sem quebrar a página
+    ev_case_sb.select("Todos").run()
+    assert not at.exception
+    assert any("Exibindo 2 de 2 evidência(s)" in cap.value for cap in at.caption)
+    assert any("CT-001_legacy_bad.png" in w.value for w in at.warning)
+
+    # Filtro por status "Falha" isola novamente CT-002
+    ev_status_sb = next(sb for sb in at.selectbox if sb.label == "Filtrar por Status do Caso")
+    ev_status_sb.select("Falha").run()
+    assert not at.exception
+    assert any("Exibindo 1 de 2 evidência(s)" in cap.value for cap in at.caption)
+
+

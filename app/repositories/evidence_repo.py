@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
+import requests
 from supabase import Client
 
 from app.services.media_validation import validate_evidence_image
@@ -13,12 +14,12 @@ from app.supabase_client import execute_query
 
 
 def fetch_evidences(client: Client, exec_id: int) -> list[dict[str, Any]]:
-    """Lista evidências (caminho e test_id) do ciclo ativo."""
+    """Lista evidências (id, exec_id, test_id, caminho, data) do ciclo ativo."""
 
     def _fetch() -> list[dict[str, Any]]:
         resp = (
             client.table("evidencias")
-            .select("caminho, test_id")
+            .select("id, exec_id, test_id, caminho, data")
             .eq("exec_id", exec_id)
             .order("id", desc=False)
             .execute()
@@ -26,6 +27,31 @@ def fetch_evidences(client: Client, exec_id: int) -> list[dict[str, Any]]:
         return resp.data or []
 
     return execute_query("carregar evidências", _fetch)
+
+
+def fetch_evidence_image_bytes(
+    url: str,
+    *,
+    http_get: Callable[..., Any] = requests.get,
+    timeout: int = 10,
+) -> tuple[bytes, str]:
+    """Baixa bytes de uma evidência e valida integridade/MIME via Pillow antes da exibição."""
+    clean_url = validate_non_empty(url, "URL da Evidência")
+    if not clean_url.lower().startswith(("http://", "https://")):
+        raise ValueError("URL de evidência inválida ou não suportada.")
+
+    response = http_get(clean_url, timeout=timeout)
+    response.raise_for_status()
+    content = getattr(response, "content", b"") or b""
+    headers = getattr(response, "headers", {}) or {}
+    content_type = headers.get("Content-Type") or headers.get("content-type")
+    filename = clean_url.rstrip("/").split("/")[-1].split("?")[0] or "evidencia"
+    canonical_mime = validate_evidence_image(
+        filename=filename,
+        content=content,
+        content_type=content_type,
+    )
+    return content, canonical_mime
 
 
 def upload_and_link_evidence(

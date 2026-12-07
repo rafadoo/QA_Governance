@@ -15,10 +15,14 @@ from app.services.media_validation import validate_evidence_image
 from app.services.qa_logic import (
     build_cloned_criteria_rows,
     build_cloned_test_rows,
+    build_criteria_coverage_df,
+    compute_criteria_coverage_status,
     compute_integration_status,
     compute_next_auto_id,
+    diff_link_targets,
     diff_records_by_key,
     filter_tests_df,
+    filter_unlinked_criteria,
     hash_password,
     is_blank,
     merge_filtered_test_edits,
@@ -362,3 +366,49 @@ def test_filter_tests_df_and_merge_filtered_test_edits() -> None:
     colliding.loc[colliding["ID"] == "CT-004", "ID"] = "CT-002"
     with pytest.raises(ValueError, match="oculto pelo filtro"):
         merge_filtered_test_edits(df_all, colliding, visible_ids=["CT-001", "CT-003"])
+
+
+def test_traceability_coverage_and_unlinked_filters() -> None:
+    df_crits = pd.DataFrame(
+        [
+            {"ID": "CA-001", "Funcionalidade": "Auth", "Descricao": "Login", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "OK"},
+            {"ID": "CA-002", "Funcionalidade": "Pagamentos", "Descricao": "Pix", "Tipo": "Func", "Prioridade": "Alta", "Responsavel": "QA", "Status": "Pendente"},
+            {"ID": "CA-003", "Funcionalidade": "Relatórios", "Descricao": "PDF", "Tipo": "Func", "Prioridade": "Media", "Responsavel": "QA", "Status": "OK"},
+        ]
+    )
+    df_tests = pd.DataFrame(
+        [
+            {"ID": "CT-001", "Funcionalidade": "Auth", "Titulo": "T1", "Passos": "", "Esperado": "", "Status": "OK", "Observacao": ""},
+            {"ID": "CT-002", "Funcionalidade": "Auth", "Titulo": "T2", "Passos": "", "Esperado": "", "Status": "Falha", "Observacao": ""},
+            {"ID": "CT-003", "Funcionalidade": "Relatórios", "Titulo": "T3", "Passos": "", "Esperado": "", "Status": "N/A", "Observacao": ""},
+            {"ID": "CT-004", "Funcionalidade": "Extra", "Titulo": "Órfão", "Passos": "", "Esperado": "", "Status": "Pendente", "Observacao": ""},
+        ]
+    )
+    links = [
+        {"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-001"},
+        {"exec_id": 1, "crit_id": "CA-001", "test_id": "CT-002"},
+        {"exec_id": 1, "crit_id": "CA-003", "test_id": "CT-003"},
+    ]
+
+    cov = build_criteria_coverage_df(df_crits, df_tests, links)
+    assert cov.set_index("ID")["Qtd_Casos"].to_dict() == {"CA-001": 2, "CA-002": 0, "CA-003": 1}
+    assert cov.set_index("ID")["Status_Cobertura"].to_dict() == {
+        "CA-001": "Falha",
+        "CA-002": "Sem Vínculo",
+        "CA-003": "N/A",
+    }
+    assert cov.set_index("ID")["Casos_Vinculados"].to_dict()["CA-001"] == "CT-001, CT-002"
+
+    assert compute_criteria_coverage_status([]) == "Sem Vínculo"
+    assert compute_criteria_coverage_status(["OK", "Bloqueado"]) == "Bloqueado"
+    assert compute_criteria_coverage_status(["OK", "N/A"]) == "OK"
+
+    unlinked_crits = filter_unlinked_criteria(df_crits, links)
+    assert unlinked_crits["ID"].tolist() == ["CA-002"]
+
+    unlinked_tests = filter_tests_df(df_tests, only_unlinked=True, linked_test_ids=["CT-001", "CT-002", "CT-003"])
+    assert unlinked_tests["ID"].tolist() == ["CT-004"]
+
+    to_add, to_remove = diff_link_targets(["CA-001", "CA-002"], ["CA-002", "CA-003", "CA-003"])
+    assert to_add == ["CA-003"]
+    assert to_remove == ["CA-001"]

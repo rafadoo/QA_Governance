@@ -8,6 +8,7 @@ from supabase import Client
 
 from app.config import AMBIENTE_OPCOES, PRIORIDADE_OPCOES, STATUS_OPCOES, TEST_TEMPLATES
 from app.repositories.bugs_repo import create_bug
+from app.repositories.links_repo import sync_links_for_test
 from app.repositories.tests_repo import (
     clone_tests,
     create_empty_test,
@@ -25,7 +26,16 @@ from app.services.qa_logic import (
 )
 from app.supabase_client import RepositoryError
 from app.ui.components.batch_importer import render_batch_import_section
-from app.ui.components.evidence_uploader import _invalidate_cycle_pdf_cache, render_evidence_uploader
+from app.ui.components.evidence_uploader import invalidate_cycle_pdf_cache, render_evidence_uploader
+
+
+def _navigate_to_evidences_tab(exec_id: int, test_id: str) -> None:
+    """Define o contexto do caso em foco e ativa a aba Evidências antes da renderização."""
+    st.session_state["evidence_view_context"] = {
+        "exec_id": exec_id,
+        "test_id": test_id,
+    }
+    st.session_state["main_tabs"] = "Evidências"
 
 
 def render_execution_tab(
@@ -34,6 +44,9 @@ def render_execution_tab(
     ciclo_ativo: str,
     df_testes: pd.DataFrame,
     available_cycles: list[tuple[int, str]] | None = None,
+    df_crits: pd.DataFrame | None = None,
+    links: list[dict] | None = None,
+    evidences: list[dict] | None = None,
 ) -> None:
     """Renderiza criação rápida, clonagem, edição tabular e salvamento seguro dos casos de teste."""
     st.subheader(f"Casos de Teste - {ciclo_ativo}")
@@ -145,6 +158,15 @@ def render_execution_tab(
         title="📥 Importar Casos de Teste em Lote (CSV / JSON / XLSX)",
     )
 
+    links_list = links if links is not None else []
+    crits_df = df_crits if df_crits is not None else pd.DataFrame()
+    evs_list = evidences if evidences is not None else []
+    linked_test_ids = {
+        clean_trimmed(item.get("test_id"))
+        for item in links_list
+        if clean_trimmed(item.get("test_id"))
+    }
+
     mod_options: list[str] = ["Todos"]
     if not df_testes.empty and "Funcionalidade" in df_testes.columns:
         for val in df_testes["Funcionalidade"].tolist():
@@ -167,17 +189,24 @@ def render_execution_tab(
         "Buscar Caso (ID, título, passos ou obs.)",
         key=f"exec_filter_text_{exec_id}",
     )
+    only_unlinked = st.checkbox(
+        "Somente sem critério vinculado",
+        key=f"exec_filter_unlinked_{exec_id}",
+    )
 
     df_filtered = filter_tests_df(
         df_testes,
         modulo=filter_mod,
         status=filter_status,
         search_text=filter_text,
+        only_unlinked=only_unlinked,
+        linked_test_ids=linked_test_ids,
     )
     is_filtered = (
         filter_mod != "Todos"
         or filter_status != "Todos"
         or bool(clean_trimmed(filter_text))
+        or only_unlinked
     )
     if not df_testes.empty:
         st.caption(f"Exibindo {len(df_filtered)} de {len(df_testes)} casos de teste.")
@@ -248,7 +277,7 @@ def render_execution_tab(
                         status=quick_status,
                         observacao=quick_obs,
                     )
-                    _invalidate_cycle_pdf_cache(exec_id)
+                    invalidate_cycle_pdf_cache(exec_id)
                     st.session_state[flash_key] = (
                         f"Caso {selected_quick_id} atualizado para '{quick_status}'!"
                     )
@@ -303,6 +332,89 @@ def render_execution_tab(
                                 st.error(str(exc))
 
             st.divider()
+            st.markdown(f"**🔗 Critérios de Aceite Vinculados a {selected_quick_id}**")
+            crit_options = (
+                [clean_trimmed(cid) for cid in crits_df["ID"].tolist() if clean_trimmed(cid)]
+                if not crits_df.empty and "ID" in crits_df.columns
+                else []
+            )
+            current_linked_crits = [
+                clean_trimmed(item.get("crit_id"))
+                for item in links_list
+                if clean_trimmed(item.get("test_id")) == selected_quick_id
+                and clean_trimmed(item.get("crit_id"))
+            ]
+            all_crit_options = list(dict.fromkeys([*crit_options, *current_linked_crits]))
+            if not all_crit_options:
+                st.caption("Cadastre critérios na aba 'Critérios' para vincular a este caso.")
+            else:
+                crit_desc_map = (
+                    {
+                        clean_trimmed(crow.get("ID")): clean_trimmed(crow.get("Descricao"), "")
+                        for _, crow in crits_df.iterrows()
+                        if clean_trimmed(crow.get("ID"))
+                    }
+                    if not crits_df.empty and "ID" in crits_df.columns
+                    else {}
+                )
+                selected_crits = st.multiselect(
+                    "Critérios de Aceite Vinculados",
+                    options=all_crit_options,
+                    default=current_linked_crits,
+                    format_func=lambda cid: (
+                        f"{cid} — {crit_desc_map[cid][:50]}"
+                        if crit_desc_map.get(cid)
+                        else cid
+                    ),
+                    key=f"quick_crits_{exec_id}_{selected_quick_id}",
+                )
+                if st.button(
+                    "Salvar Vínculos de Critérios",
+                    key=f"quick_save_links_{exec_id}_{selected_quick_id}",
+                    use_container_width=True,
+                ):
+                    try:
+                        diff_counts = sync_links_for_test(
+                            client=client,
+                            exec_id=exec_id,
+                            test_id=selected_quick_id,
+                            crit_ids=selected_crits,
+                        )
+                        invalidate_cycle_pdf_cache(exec_id)
+                        st.session_state[flash_key] = (
+                            f"Vínculos do caso {selected_quick_id} atualizados "
+                            f"(+{diff_counts['added']} / -{diff_counts['removed']})."
+                        )
+                        st.rerun()
+                    except ValueError as exc:
+                        st.warning(str(exc))
+                    except RepositoryError as exc:
+                        st.error(str(exc))
+
+            st.divider()
+            case_evidences = [
+                ev for ev in evs_list if clean_trimmed(ev.get("test_id")) == selected_quick_id
+            ]
+            c_ev_info, c_ev_nav = st.columns([2, 1])
+            c_ev_info.markdown(f"**📎 Evidências Vinculadas ({len(case_evidences)})**")
+            if case_evidences:
+                for idx, ev in enumerate(case_evidences, start=1):
+                    ev_path = clean_text(ev.get("caminho"), "")
+                    ev_name = ev_path.rstrip("/").split("/")[-1].split("?")[0] or f"evidencia_{idx}"
+                    ev_date = clean_trimmed(ev.get("data"), "")
+                    suffix_date = f" ({ev_date})" if ev_date else ""
+                    c_ev_info.caption(f"{idx}. {ev_name}{suffix_date}")
+            else:
+                c_ev_info.caption("Nenhuma evidência vinculada a este caso ainda.")
+
+            c_ev_nav.button(
+                "🔍 Abrir na Aba Evidências",
+                key=f"quick_open_ev_{exec_id}_{selected_quick_id}",
+                on_click=_navigate_to_evidences_tab,
+                args=(exec_id, selected_quick_id),
+                use_container_width=True,
+            )
+
             st.markdown(f"**📎 Anexar Evidência em {selected_quick_id}**")
             render_evidence_uploader(
                 client=client,
@@ -316,7 +428,7 @@ def render_execution_tab(
         st.info("Nenhum caso de teste encontrado para os filtros selecionados.")
 
     editor_key = (
-        f"ed_t_{exec_id}_{filter_mod}_{filter_status}_{clean_trimmed(filter_text)}"
+        f"ed_t_{exec_id}_{filter_mod}_{filter_status}_{clean_trimmed(filter_text)}_{only_unlinked}"
         if is_filtered
         else f"ed_t_{exec_id}"
     )
@@ -338,7 +450,7 @@ def render_execution_tab(
                 else ed_t
             )
             orphaned_test_ids = save_tests(client, exec_id, df_to_save)
-            _invalidate_cycle_pdf_cache(exec_id)
+            invalidate_cycle_pdf_cache(exec_id)
             st.success("Sincronizado!")
             if orphaned_test_ids:
                 joined = ", ".join(orphaned_test_ids)

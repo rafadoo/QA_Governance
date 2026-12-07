@@ -7,9 +7,9 @@ Sistema web de Governança de QA construído com **Streamlit** e **Supabase** pa
 Centralizar o acompanhamento de qualidade de cada sprint/ciclo de execução em um único painel, cobrindo:
 
 - Gestão de ciclos de execução (sprints/releases) por usuário ou com visão global (`pode_ver_todos`), selecionados por identificador único, com **clonagem de ciclos anteriores** (cópia de critérios e casos de teste com reset opcional de status/observações).
-- Definição e acompanhamento de **Critérios de Aceite** (`CA-XXX`) com criação rápida por **templates e autopreenchimento contextual**, **importação em lote** (CSV, JSON e `.xlsx`) com pré-visualização e resolução de duplicidades, e sincronização não destrutiva.
-- Planejamento e **Execução Ágil de Casos de Teste** (`CT-XXX`) com criação rápida por templates, clonagem no mesmo ciclo ou entre ciclos, importação em lote, filtros por módulo/status/texto, **Execução Rápida** (troca direta de status, observação e atalho para registrar bug em falhas) e proteção de vínculo com evidências.
-- Upload seguro de **evidências visuais** (PNG/JPEG) com validação pré-upload de integridade, assinatura binária/MIME real e limite de tamanho antes do envio ao Supabase Storage (diretamente na aba **Execução** ou na aba **Exportar**).
+- Definição e acompanhamento de **Critérios de Aceite** (`CA-XXX`) com criação rápida por **templates e autopreenchimento contextual**, **importação em lote** (CSV, JSON e `.xlsx`) com pré-visualização e resolução de duplicidades, **rastreabilidade N:N** com casos de teste (cobertura/status consolidado e filtro sem vínculo) e sincronização não destrutiva.
+- Planejamento e **Execução Ágil de Casos de Teste** (`CT-XXX`) com criação rápida por templates, clonagem no mesmo ciclo ou entre ciclos, importação em lote, filtros por módulo/status/texto/ausência de vínculo, **Execução Rápida** (troca direta de status, observação, associação múltipla de critérios, listagem de evidências e atalho para registrar bug em falhas) e proteção de vínculo com evidências.
+- Upload seguro de **evidências visuais** (PNG/JPEG) com validação pré-upload de integridade, assinatura binária/MIME real e limite de tamanho antes do envio ao Supabase Storage, além de **aba dedicada `Evidências`** para consulta por caso/status, visualização ampliada, download seguro e navegação contextual a partir da Execução Rápida.
 - **Dashboard** com indicadores de execução por status/módulo e indicadores de defeitos.
 - **Gestão de Bugs** com controle de prioridade, ambiente, módulo, status de correção e vínculo de integração externa (Jira/Azure).
 - Exportação de **Relatório Executivo em PDF** com suporte UTF-8 completo, sumário, gráficos (`plotly<6` + `kaleido==0.2.1`), critérios, casos de teste e evidências anexadas.
@@ -39,10 +39,11 @@ Dependências de runtime em [requirements.txt](requirements.txt) e de desenvolvi
 ├── app/
 │   ├── config.py                # Constantes de domínio, opções e esquemas de colunas
 │   ├── supabase_client.py       # Leitura segura de st.secrets e wrapper de erros de API
-│   ├── repositories/            # Acesso a dados Supabase (auth, cycles, criteria, tests, bugs, evidence)
+│   ├── repositories/            # Acesso a dados Supabase (auth, cycles, criteria, tests, links, bugs, evidence)
 │   ├── services/                # Regras puras (qa_logic, importers, media_validation, charts, pdf_report)
-│   └── ui/                      # Login, sidebar, componentes compartilhados e abas (dashboard, criteria, execution, export, bugs)
+│   └── ui/                      # Login, sidebar, componentes compartilhados e abas (dashboard, criteria, execution, evidences, export, bugs)
 ├── assets/fonts/                # Fontes DejaVuSans TTF para suporte Unicode completo no PDF
+├── migrations/                  # Scripts SQL de migração para o Supabase/PostgreSQL (ex.: 001_criterio_caso_vinculos.sql)
 ├── tests/                       # Testes unitários, mocks de repositório e AppTest Streamlit
 ├── pyproject.toml               # Configuração do pytest
 ├── requirements.txt             # Dependências de produção
@@ -54,13 +55,14 @@ Dependências de runtime em [requirements.txt](requirements.txt) e de desenvolvi
 
 ## Modelo de Dados Esperado no Supabase
 
-Inferido a partir das consultas nos repositórios em `app/repositories/` (não há scripts de migração SQL versionados no repositório):
+Esquema inferido a partir das consultas nos repositórios em `app/repositories/`, complementado pelo script de migração SQL versionado em [migrations/001_criterio_caso_vinculos.sql](migrations/001_criterio_caso_vinculos.sql):
 
 - **Tabelas PostgreSQL:**
   - `usuarios`: `id`, `nome`, `email`, `senha`, `pode_ver_todos`
   - `execucoes`: `id`, `user_id`, `titulo`, `data`
-  - `criterios`: `id`, `exec_id`, `crit_id`, `funcionalidade`, `descricao`, `tipo`, `prioridade`, `responsavel`, `status`
-  - `casos_teste`: `id`, `exec_id`, `test_id`, `funcionalidade`, `titulo`, `passos`, `esperado`, `status`, `observacao`
+  - `criterios`: `id`, `exec_id`, `crit_id`, `funcionalidade`, `descricao`, `tipo`, `prioridade`, `responsavel`, `status` (com `UNIQUE (exec_id, crit_id)`)
+  - `casos_teste`: `id`, `exec_id`, `test_id`, `funcionalidade`, `titulo`, `passos`, `esperado`, `status`, `observacao` (com `UNIQUE (exec_id, test_id)`)
+  - `criterio_caso_vinculos`: `id`, `exec_id`, `crit_id`, `test_id`, `created_at` (rastreabilidade N:N com FKs compostas `ON DELETE CASCADE`, `UNIQUE (exec_id, crit_id, test_id)` e RLS, criada via [001_criterio_caso_vinculos.sql](migrations/001_criterio_caso_vinculos.sql))
   - `evidencias`: `id`, `exec_id`, `test_id`, `caminho`, `data`
   - `bugs`: `id`, `exec_id`, `titulo`, `descricao`, `aplicacao`, `ambiente`, `prioridade`, `funcionalidade`, `status`, `id_externo`, `status_integracao`
 - **Storage Bucket:**
@@ -80,7 +82,11 @@ Inferido a partir das consultas nos repositórios em `app/repositories/` (não h
    SUPABASE_KEY = "<sua-chave-supabase>"
    ```
 
-2. **Utilizar sempre o ambiente virtual local `./venv`:**
+2. **Aplicar migração SQL de rastreabilidade N:N no Supabase (obrigatório antes do uso da tabela `criterio_caso_vinculos`):**
+
+   Execute o script idempotente [migrations/001_criterio_caso_vinculos.sql](migrations/001_criterio_caso_vinculos.sql) no **SQL Editor** do projeto Supabase (ou via Supabase CLI) para garantir as constraints `UNIQUE` compostas em `criterios` e `casos_teste`, criar `public.criterio_caso_vinculos` com FKs compostas (`ON DELETE CASCADE`), índices e política RLS.
+
+3. **Utilizar sempre o ambiente virtual local `./venv`:**
 
    ```bash
    # Instalar dependências de runtime e testes
