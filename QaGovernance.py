@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+from typing import Any, Callable
 
 import streamlit as st
 
@@ -29,6 +31,53 @@ from app.ui.tabs.export import render_export_tab
 
 logging.basicConfig(level=logging.INFO)
 st.set_page_config(page_title=APP_TITLE, layout=APP_LAYOUT)
+
+_DASHBOARD_CONTEXT_PARAMS = ("df_crits", "links", "evidences", "cycle_meta", "cycles_df")
+
+
+def _dashboard_accepts_context(renderer: Callable[..., None]) -> bool:
+    """Indica se o renderizador do Dashboard aceita os parâmetros de contexto completo."""
+    try:
+        params = inspect.signature(renderer).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()):
+        return True
+    return all(name in params for name in _DASHBOARD_CONTEXT_PARAMS)
+
+
+def _render_dashboard(
+    renderer: Callable[..., None],
+    ciclo_ativo: str,
+    df_testes: Any,
+    df_bugs: Any,
+    *,
+    df_crits: Any,
+    links: Any,
+    evidences: Any,
+    cycle_meta: Any,
+    cycles_df: Any,
+) -> None:
+    """Renderiza o Dashboard com contexto completo ou degrada com aviso diagnóstico."""
+    if _dashboard_accepts_context(renderer):
+        renderer(
+            ciclo_ativo,
+            df_testes,
+            df_bugs,
+            df_crits=df_crits,
+            links=links,
+            evidences=evidences,
+            cycle_meta=cycle_meta,
+            cycles_df=cycles_df,
+        )
+        return
+
+    st.warning(
+        "O módulo do Dashboard está desatualizado em relação a esta versão do app. "
+        "Exibindo a visão básica; reinicie/reimplante o Streamlit Cloud para "
+        "restaurar o painel executivo completo."
+    )
+    renderer(ciclo_ativo, df_testes, df_bugs)
 
 
 def main() -> None:
@@ -94,7 +143,8 @@ def main() -> None:
     )
 
     with tabs[0]:
-        render_dashboard_tab(
+        _render_dashboard(
+            render_dashboard_tab,
             ciclo_ativo,
             df_t,
             df_bugs,

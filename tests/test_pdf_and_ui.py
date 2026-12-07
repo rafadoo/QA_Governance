@@ -1578,6 +1578,116 @@ def test_execution_tab_long_text_wrapping_and_full_linked_criteria_display() -> 
     assert any("sem corte abrupto" in cap.value for cap in at.caption)
 
 
+def test_dashboard_accepts_context_detects_current_and_legacy_renderers() -> None:
+    import QaGovernance
+    from app.ui.tabs.dashboard import render_dashboard_tab
+
+    def _legacy_renderer(ciclo_ativo, df_testes, df_bugs):
+        return None
+
+    def _kwargs_renderer(*args, **kwargs):
+        return None
+
+    assert QaGovernance._dashboard_accepts_context(render_dashboard_tab)
+    assert not QaGovernance._dashboard_accepts_context(_legacy_renderer)
+    assert QaGovernance._dashboard_accepts_context(_kwargs_renderer)
+
+
+def test_dashboard_context_renderer_receives_all_context_without_warning(monkeypatch) -> None:
+    import QaGovernance
+
+    df_t = pd.DataFrame([{"ID": "CT-001", "Status": "OK"}])
+    df_b = pd.DataFrame([{"id": 1}])
+    df_c = pd.DataFrame([{"ID": "CA-001"}])
+    cycles_df = pd.DataFrame([{"id": 1, "titulo": "Sprint 1"}])
+    calls = []
+
+    def _modern_renderer(
+        ciclo_ativo,
+        df_testes,
+        df_bugs,
+        *,
+        df_crits=None,
+        links=None,
+        evidences=None,
+        cycle_meta=None,
+        cycles_df=None,
+    ):
+        calls.append(
+            {
+                "args": (ciclo_ativo, df_testes, df_bugs),
+                "df_crits": df_crits,
+                "links": links,
+                "evidences": evidences,
+                "cycle_meta": cycle_meta,
+                "cycles_df": cycles_df,
+            }
+        )
+
+    warning_spy = MagicMock()
+    monkeypatch.setattr(QaGovernance.st, "warning", warning_spy)
+    QaGovernance._render_dashboard(
+        _modern_renderer,
+        "Sprint 1",
+        df_t,
+        df_b,
+        df_crits=df_c,
+        links=[{"crit_id": "CA-001", "test_id": "CT-001"}],
+        evidences=[{"id": 7}],
+        cycle_meta={"projeto": "Portal"},
+        cycles_df=cycles_df,
+    )
+    assert len(calls) == 1
+    assert calls[0]["args"][0] == "Sprint 1"
+    assert calls[0]["args"][1] is df_t
+    assert calls[0]["args"][2] is df_b
+    assert calls[0]["df_crits"] is df_c
+    assert calls[0]["links"] == [{"crit_id": "CA-001", "test_id": "CT-001"}]
+    assert calls[0]["evidences"] == [{"id": 7}]
+    assert calls[0]["cycle_meta"] == {"projeto": "Portal"}
+    assert calls[0]["cycles_df"] is cycles_df
+    warning_spy.assert_not_called()
+
+
+def test_dashboard_legacy_renderer_degrades_with_warning_and_keeps_other_tabs() -> None:
+    import QaGovernance
+
+    def _run_legacy():
+        import pandas as pd
+        import streamlit as st
+
+        import QaGovernance
+
+        def _legacy_renderer(ciclo_ativo, df_testes, df_bugs):
+            st.write(
+                f"Visão básica: {ciclo_ativo}; casos={len(df_testes)}; bugs={len(df_bugs)}"
+            )
+
+        tabs = st.tabs(["Dashboard", "Bugs"])
+        with tabs[0]:
+            QaGovernance._render_dashboard(
+                _legacy_renderer,
+                "Sprint Legada",
+                pd.DataFrame([{"ID": "CT-001"}]),
+                pd.DataFrame([{"id": 1}]),
+                df_crits=pd.DataFrame([{"ID": "CA-001"}]),
+                links=[],
+                evidences=[],
+                cycle_meta={"projeto": "Portal"},
+                cycles_df=pd.DataFrame([{"id": 1}]),
+            )
+        with tabs[1]:
+            st.write("Aba Bugs disponível")
+
+    at = AppTest.from_function(_run_legacy)
+    at.run()
+    assert not at.exception
+    assert any("desatualizado" in warning.value for warning in at.warning)
+    assert any("reinicie/reimplante" in warning.value for warning in at.warning)
+    assert any("Visão básica: Sprint Legada" in md.value for md in at.markdown)
+    assert any("Aba Bugs disponível" in md.value for md in at.markdown)
+
+
 
 
 
